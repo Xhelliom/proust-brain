@@ -23,6 +23,9 @@ const FILTER: &str = "(?1 = '' OR substr(n.path, 1, length(?1)) = ?1)
  AND (?3 = '' OR EXISTS (SELECT 1 FROM fields c WHERE c.note = n.id AND c.field = 'status' AND c.value = ?3))
  AND (?4 = '' OR EXISTS (SELECT 1 FROM fields c WHERE c.note = n.id AND c.field = 'stack' AND c.value = ?4))";
 const MAX_EDGES: usize = 100;
+/// A search costs words × text read: both sides are bounded.
+const MAX_QUERY_CHARS: usize = 500;
+pub const MAX_QUERY_WORDS: usize = 32;
 /// The relations that carry a failure from one note to the next, hence the only ones chained.
 const DEPENDENCIES: [&str; 2] = ["hosted_on", "depends_on"];
 
@@ -121,7 +124,7 @@ impl Index {
 
     /// Notes containing every word or, failing that, at least one (`true`). Words also match as prefixes.
     pub fn search(&self, query: &str, filter: &Filter, limit: usize) -> Result<(Vec<Item>, bool), String> {
-        let terms: Vec<String> = search_terms(query).iter().map(|t| format!("\"{t}\"*")).collect();
+        let terms: Vec<String> = search_terms(query)?.iter().map(|t| format!("\"{t}\"*")).collect();
         if terms.is_empty() {
             return Ok((Vec::new(), false));
         }
@@ -278,11 +281,17 @@ fn insert(db: &Connection, note: &Note) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Query words, without accents or FTS syntax characters.
-pub fn search_terms(query: &str) -> Vec<String> {
-    fold(query)
+/// Distinct query words, without accents or FTS syntax characters.
+pub fn search_terms(query: &str) -> Result<Vec<String>, String> {
+    let too_long = || format!("Query too long ({MAX_QUERY_CHARS} characters and {MAX_QUERY_WORDS} different words at most): search again with a few keywords.");
+    if query.chars().count() > MAX_QUERY_CHARS {
+        return Err(too_long());
+    }
+    let mut seen = HashSet::new();
+    let terms: Vec<String> = fold(query)
         .split_whitespace()
         .map(|t| t.replace('"', " ").trim_matches(|c: char| !c.is_alphanumeric()).to_string())
-        .filter(|t| !t.is_empty())
-        .collect()
+        .filter(|t| !t.is_empty() && seen.insert(t.clone()))
+        .collect();
+    if terms.len() > MAX_QUERY_WORDS { Err(too_long()) } else { Ok(terms) }
 }
