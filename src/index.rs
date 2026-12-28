@@ -104,16 +104,14 @@ impl Index {
             return Ok(());
         }
         let tx = self.db.transaction().map_err(text)?;
-        for sql in [
-            "DELETE FROM fields WHERE note = (SELECT id FROM notes WHERE path = ?1)",
-            "DELETE FROM names WHERE note = (SELECT id FROM notes WHERE path = ?1)",
-            "DELETE FROM links WHERE note = (SELECT id FROM notes WHERE path = ?1)",
-            "DELETE FROM fts WHERE rowid = (SELECT id FROM notes WHERE path = ?1)",
-            "DELETE FROM notes WHERE path = ?1",
-        ] {
-            tx.execute(sql, [path]).map_err(text)?;
-        }
+        delete(&tx, path).map_err(text)?;
         insert(&tx, &Note::new(path, content)).map_err(text)?;
+        tx.commit().map_err(text)
+    }
+
+    pub fn remove(&mut self, path: &str) -> Result<(), String> {
+        let tx = self.db.transaction().map_err(text)?;
+        delete(&tx, path).map_err(text)?;
         tx.commit().map_err(text)
     }
 
@@ -226,6 +224,19 @@ impl Index {
             .map_err(text)?;
         q.query_map([], |r| r.get(0)).map_err(text)?.collect::<Result<_, _>>().map_err(text)
     }
+}
+
+fn delete(db: &Connection, path: &str) -> rusqlite::Result<()> {
+    for sql in [
+        "DELETE FROM fields WHERE note = (SELECT id FROM notes WHERE path = ?1)",
+        "DELETE FROM names WHERE note = (SELECT id FROM notes WHERE path = ?1)",
+        "DELETE FROM links WHERE note = (SELECT id FROM notes WHERE path = ?1)",
+        "DELETE FROM fts WHERE rowid = (SELECT id FROM notes WHERE path = ?1)",
+        "DELETE FROM notes WHERE path = ?1",
+    ] {
+        db.execute(sql, [path])?;
+    }
+    Ok(())
 }
 
 fn insert(db: &Connection, note: &Note) -> rusqlite::Result<()> {

@@ -93,13 +93,52 @@ impl Vault {
             return Err(FAILED.into());
         }
         // The file is saved: a failing index gets rebuilt, it does not fail the write.
-        if let Err(e) = index.put(path, &next) {
+        let updated = index.put(path, &next);
+        self.repair(&mut index, updated);
+        Ok(Written { version, changed: true })
+    }
+
+    /// Removes a note, provided it has not changed since `version`. Its content stays in the history.
+    pub fn delete(&self, path: &str, author: &str, message: &str, version: &str) -> Result<(), String> {
+        if !notes::is_content(path) {
+            return Err(format!("{path} is a rules file, a template or the index: it cannot be deleted."));
+        }
+        let mut index = self.lock();
+        let current = notes::read_file(&self.dir, path)?.ok_or_else(|| format!("{path} does not exist."))?;
+        if content_version(&current) != version {
+            return Err("The note has changed since you read it: open it again before deleting it.".into());
+        }
+        let removed = self
+            .record(path)
+            .and_then(|()| fs::remove_file(self.dir.join(path)).map_err(|e| e.to_string()))
+            .and_then(|()| self.git(&["add", "-A", "--", path]))
+            .and_then(|_| self.commit(author, message));
+        if let Err(e) = removed {
+            eprintln!("deletion rolled back: {e}");
+            self.undo(path, Some(&current));
+            return Err(FAILED.into());
+        }
+        let updated = index.remove(path);
+        self.repair(&mut index, updated);
+        Ok(())
+    }
+
+    /// Commits a file added or changed by hand on the volume, so that removing it loses nothing.
+    fn record(&self, path: &str) -> Result<(), String> {
+        self.git(&["add", "-f", "--", path])?;
+        if !self.git(&["status", "--porcelain", "--", path])?.is_empty() {
+            self.commit("proust-brain", "Pick up a file before its deletion")?;
+        }
+        Ok(())
+    }
+
+    fn repair(&self, index: &mut Index, updated: Result<(), String>) {
+        if let Err(e) = updated {
             eprintln!("index: {e}, rebuilding");
             if let Err(e) = index.rebuild(&self.dir) {
                 eprintln!("index: {e}");
             }
         }
-        Ok(Written { version, changed: true })
     }
 
     fn undo(&self, path: &str, previous: Option<&str>) {

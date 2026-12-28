@@ -2,7 +2,7 @@
 
 A personal technical memory for your AI agents: projects, homelab, machines. Notes are plain Markdown
 files that any agent can read and update through a remote MCP server. A small web interface lets you
-read and fix them yourself.
+read, fix and delete them yourself.
 
 One container, one volume, a few MB of RAM. No LLM and no database to install.
 

@@ -21,7 +21,7 @@ keyword search starts missing notes).
 
 ```
 Agents ── HTTPS ──────► port 8080: /mcp, /oauth/{register,authorize,token}, /.well-known/*
-Human ── auth proxy ──► port 8081: everything else (/, /note, /edit, /agents, /oauth/consent)
+Human ── auth proxy ──► port 8081: everything else (/, /note, /edit, /delete, /agents, /oauth/consent)
                               │
           /data: notes/ (Markdown + Git)   index.db (disposable)   connections.json   key
 ```
@@ -46,6 +46,7 @@ Human ── auth proxy ──► port 8081: everything else (/, /note, /edit, /
 - `write` requires the version that was read. `edit` requires the old passage to appear exactly once.
 - Agents cannot write `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` or `README.md` (in any folder), nor `templates/`.
 - `index.md` is generated, it is not a file.
+- Only the owner deletes, in the web interface; agents archive. There is no MCP tool for it.
 - An unknown token must not cause any disk write.
 
 ## Not verified yet
