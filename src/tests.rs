@@ -513,3 +513,26 @@ async fn unclosed_front_matter_is_refused() {
     let cut = json!({ "path": "a.md", "old_text": "---\n# A", "new_text": "# A", "summary": "s" });
     assert!(e.tool(&t, "edit", cut).await.unwrap_err().contains("never closed"));
 }
+
+#[tokio::test]
+async fn unknown_parameters_are_refused() {
+    let e = env();
+    let t = e.token();
+    e.create(&t, "projects/a.md", "# A").await.unwrap();
+    for (name, mut args) in [
+        ("search", json!({ "query": "a" })),
+        ("list", json!({})),
+        ("read", json!({ "path": "projects/a.md" })),
+        ("related", json!({ "path": "projects/a.md" })),
+        ("edit", json!({ "path": "projects/a.md", "old_text": "# A", "new_text": "# B", "summary": "test" })),
+        ("write", json!({ "path": "projects/b.md", "content": "# B", "summary": "test" })),
+    ] {
+        args["dossier"] = json!("essai");
+        let refusal = e.tool(&t, name, args).await.unwrap_err();
+        assert!(refusal.starts_with("Unknown parameter: dossier. Accepted: "), "{name}: {refusal}");
+    }
+    let refusal = e.tool(&t, "list", json!({ "dossier": "essai" })).await.unwrap_err();
+    assert_eq!(refusal, "Unknown parameter: dossier. Accepted: folder, stack, status, type.");
+    assert!(e.tool(&t, "read", json!({ "path": "projects/b.md" })).await.is_err(), "a refused write changes nothing");
+    assert!(e.tool(&t, "read", json!({ "path": "projects/a.md" })).await.unwrap().contains("# A"), "a refused edit changes nothing");
+}

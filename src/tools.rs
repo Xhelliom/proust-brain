@@ -72,6 +72,9 @@ pub fn definitions(can_write: bool) -> Vec<Value> {
 
 /// `None`: unknown tool. `Err`: a refusal the agent can read and act on.
 pub fn call(app: &App, who: &Connection, name: &str, args: &Value) -> Option<Result<String, String>> {
+    if let Err(refusal) = refuse_unknown(name, args) {
+        return Some(Err(refusal));
+    }
     Some(match name {
         "search" => search(app, args),
         "list" => list(app, args),
@@ -82,6 +85,20 @@ pub fn call(app: &App, who: &Connection, name: &str, args: &Value) -> Option<Res
         "write" => write(app, who, args),
         _ => return None,
     })
+}
+
+/// Enforces the `additionalProperties: false` that every input schema announces.
+fn refuse_unknown(name: &str, args: &Value) -> Result<(), String> {
+    let tools = definitions(true);
+    let Some(tool) = tools.iter().find(|t| t["name"] == name) else { return Ok(()) };
+    let (Some(given), Some(accepted)) = (args.as_object(), tool["inputSchema"]["properties"].as_object()) else { return Ok(()) };
+    match given.keys().find(|k| !accepted.contains_key(*k)) {
+        None => Ok(()),
+        Some(key) => {
+            let names: Vec<&str> = accepted.keys().map(String::as_str).collect();
+            Err(format!("Unknown parameter: {}. Accepted: {}.", one_line(key, 80), names.join(", ")))
+        }
+    }
 }
 
 fn arg<'a>(args: &'a Value, key: &str) -> &'a str {
