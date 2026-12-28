@@ -451,9 +451,19 @@ fn is_mixed(value: &str) -> bool {
     value.chars().any(|c| c.is_ascii_digit()) && value.chars().any(char::is_alphabetic)
 }
 
-/// Digits, lowercase and uppercase: without `:` or `=`, anything less is taken for prose.
+/// Letters and digits in both cases: what a generated secret looks like.
+fn looks_random(value: &str) -> bool {
+    is_mixed(value) && value.chars().any(char::is_lowercase) && value.chars().any(char::is_uppercase)
+}
+
+/// Without `:` or `=`, anything less than a random-looking value is taken for prose.
 fn is_strong(value: &str) -> bool {
-    is_mixed(value) && value.chars().any(char::is_lowercase) && value.chars().any(char::is_uppercase) && !is_reference(value)
+    // "1Password", "Argon2id", "SHA512crypt": a product or an algorithm. Digits at the end stay a password.
+    static NAME: OnceLock<Regex> = OnceLock::new();
+    let name = NAME.get_or_init(|| {
+        Regex::new(r"^([0-9][A-Z][a-z]{3,}|([A-Z][a-z]{2,}|[A-Z]{3,})[0-9]{1,3}[a-z]{2,5})$").expect("name pattern")
+    });
+    looks_random(value) && !name.is_match(value) && !is_reference(value)
 }
 
 /// What follows `:` or `=`: letters with digits.
@@ -474,8 +484,14 @@ fn is_reference(value: &str) -> bool {
         || value.contains("://")
         || value.starts_with(['$', '<', '{', '/', '~', '.'])
         // A path, unless one of its parts looks random.
-        || (value.contains('/')
-            && !value.split('/').any(|part| is_mixed(part) && part.chars().any(char::is_lowercase) && part.chars().any(char::is_uppercase)))
+        || (value.contains('/') && !value.split('/').any(|part| looks_random(part) && !is_numbered_name(part)))
+}
+
+/// An entry such as "Server1" or "NAS-02": words, then a short number.
+fn is_numbered_name(part: &str) -> bool {
+    static NAME: OnceLock<Regex> = OnceLock::new();
+    let name = NAME.get_or_init(|| Regex::new(r"^([A-Z]+|([A-Z]?[a-z]{2,})+)[-_]?[0-9]{1,3}$").expect("numbered name pattern"));
+    name.is_match(part)
 }
 
 #[cfg(test)]
