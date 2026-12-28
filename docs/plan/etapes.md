@@ -113,9 +113,9 @@ Relire la sécurité, corriger, puis publier v0.1.0 en pre-release.
   - [x] A tag outside main is refused, and an older or pre-release version does not move `latest`; the shell logic was tried locally
   - [x] The workflow still runs only when a release is published
 
-### Lot — Vérification avant release (planned, 2 at a time)
+### Lot — Vérification avant release (launched, 2 at a time)
 
-- **Rejouer l'essai OpenCode sur les fiches inventées** — backlog
+- **Rejouer l'essai OpenCode sur les fiches inventées** — done
 
   But : savoir si un modèle autre que Claude comprend les six outils. Le premier essai s'est arrêté sur le quota gratuit, avant tout appel d'outil.
   
@@ -127,10 +127,10 @@ Relire la sécurité, corriger, puis publier v0.1.0 en pre-release.
   
   Aucun commit ni PR, aucun fichier laissé dans le dossier de travail : la conclusion va dans un livrable. Ne crée pas de carte, propose-les dans le livrable. Dépôt public : le bilan et les commentaires restent génériques, sans détail de faille, machine, domaine ni jeton. Instance jetable sur 127.0.0.1 seulement, supprimée à la fin ; ne touche pas à l'essai local de l'opérateur.
 
-  - [ ] Le tableau des 12 questions est rempli pour les deux clients, ou l'arrêt sur quota est expliqué
-  - [ ] Les outils mal employés et les descriptions mal comprises sont notés
-  - [ ] L'instance et la configuration sont supprimées
-- **Vérifier les corrections de sécurité avec un œil neuf** — backlog
+  - [x] Le tableau des 12 questions est rempli pour les deux clients, ou l'arrêt sur quota est expliqué
+  - [x] Les outils mal employés et les descriptions mal comprises sont notés
+  - [x] L'instance et la configuration sont supprimées
+- **Vérifier les corrections de sécurité avec un œil neuf** — done
 
   But : dire si la première release peut partir. À faire par un agent qui n'a écrit ni le code ni les corrections, sur la branche principale à jour, une fois le lot « Corrections de sécurité » fusionné.
   
@@ -138,14 +138,16 @@ Relire la sécurité, corriger, puis publier v0.1.0 en pre-release.
   - Relis le diff des corrections et cherche ce qu'elles ont pu casser ou ouvrir : clients existants, fiches déjà écrites, démarrage sur un ancien volume (une copie inventée, jamais les vraies fiches), limites trop basses pour un usage normal.
   - Lance les tests et clippy, construis l'image et démarre-la sur un volume vide, puis vérifie /healthz et les six outils.
   - Mesure la mémoire au repos et avec 5 000 fiches : la cible est de rester autour de 10 Mo.
+  - Relis aussi les bilans des six cartes du lot « Corrections de sécurité » : pour chaque limite qu'ils laissent ouverte, dis si elle gêne la release ou seulement la mise en ligne.
+  - Un test de délai de connexion (`incomplete_requests_are_closed_within_30_seconds`, src/tests.rs) échoue parfois quand toute la suite tourne : trouve si la cause est le test ou le serveur.
   - Relis la logique du workflow de release sans rien publier.
   
   Aucun commit ni PR, aucun fichier laissé dans le dossier de travail : la conclusion va dans un livrable. Ne crée pas de carte, propose-les dans le livrable. Dépôt public : le bilan et les commentaires restent génériques, sans détail de faille, machine, domaine ni jeton. Instance jetable sur 127.0.0.1 seulement, supprimée à la fin ; ne touche pas à l'essai local de l'opérateur.
 
-  - [ ] Un tableau donne l'état de chaque constat, avec la preuve
-  - [ ] Les régressions trouvées sont listées, ou leur absence est dite
-  - [ ] Les tests, clippy, l'image et les six outils sont vérifiés sur la branche principale
-  - [ ] La conclusion dit si la release peut partir et ce qui reste avant la mise en ligne
+  - [x] Un tableau donne l'état de chaque constat, avec la preuve
+  - [x] Les régressions trouvées sont listées, ou leur absence est dite
+  - [x] Les tests, clippy, l'image et les six outils sont vérifiés sur la branche principale
+  - [x] La conclusion dit si la release peut partir et ce qui reste avant la mise en ligne
 
 ### Not in a lot
 
