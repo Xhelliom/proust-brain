@@ -1,27 +1,37 @@
 # Rules for every AI agent
 
-These notes are their owner's technical memory: projects, homelab, machines.
-The rules apply to every agent, whatever the model.
+These notes are their owner's technical memory. These rules apply to every agent.
 
 ## Reading
 
 1. Start with `index.md` or `search`, then open only the notes you need.
-2. For a dependency or impact question, use `related`: "what depends on this machine?"
-   is the `incoming` direction.
-3. Check `verified_on`: if the information may have changed, mention its age.
-4. If the answer is not here, say so. Do not make it up.
+2. For impact questions, use `related`; "what depends on this?" is `incoming`.
+3. If `verified_on` is old enough to matter, say so.
+4. If the answer is not here, say so.
 
 ## Writing
 
-- Write in the owner's language. Keep field names and values in English, as in the templates.
+- Write in the owner's language, section titles included. Field names and values stay in English.
 - One topic = one note. Check whether it exists before creating it.
 - Start from a file in `templates/`. Remove empty sections and fields.
+- Projects go in `projects/`, services and machines in `homelab/`.
+- A deployed project is one project note, with `url` and `config`, not also a service note.
 - File names are lowercase, without accents, with hyphens: `projects/my-project.md`.
 - Change the relevant part, not the whole note.
-- Update `verified_on` only if you actually checked the content.
-- Write only what the user said or what you observed. Mark anything else `(to confirm)`.
+- Update `verified_on` only after checking, and say in the text against what: repository or
+  running system.
+- Write what the user said or you observed. Check every source you can reach before marking
+  anything `(to confirm)`.
 - Do not delete a note: set its `status` to `archived`.
 - `index.md` is generated from the front matter: take care over `summary` and `status`.
+
+## What helps during an outage
+
+- Backups: where to and how often. Deployment: whether a change goes live by itself.
+- A volume: add the storage that holds it to `depends_on`.
+- A machine constraint (pinned, architecture, hardware): write it down; if only one machine fits,
+  add that machine to `depends_on`.
+- No version numbers. For the rest of the configuration, link to the GitOps repository.
 
 ## Linking
 
@@ -37,14 +47,16 @@ depends_on: ["[[authentik]]", "[[traefik]]"]
 - `replaces`: what it replaced.
 - `related_to`: any other useful link.
 
-Declare each relation on one side only: the reverse is found automatically.
-A link targets a file name, a title or an alias. In the text, `[[name]]` makes a plain link.
+Declare each relation on one side only; the reverse is automatic.
+A loss that only degrades goes in `related_to`, with the effect in the text.
+An uncertain relation goes in the text with `(to confirm)`, not in the front matter.
+Links target a file name, title or alias; in the text, `[[name]]` is a plain link.
 
 ## Never write
 
 - A password, key, token or cookie. Only say where the secret is stored.
 - Data belonging to clients or an employer.
-- A copy of configuration already tracked in GitOps: link to it, and note the reasons and pitfalls.
+- A copy of configuration already tracked in GitOps: note the reasons and pitfalls.
 
 ## Security
 
