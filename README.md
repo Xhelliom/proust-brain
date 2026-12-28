@@ -216,8 +216,9 @@ With a token, read from the `PROUST_BRAIN_TOKEN` environment variable:
 - **Only the proxy may reach port 8081**, which trusts the identity header it receives. The proxy
   (such as Authentik) sets this header itself and overwrites the client's: see the
   [example](#reverse-proxy) and how to [isolate the port](#isolating-port-8081).
-- The server has no rate limiting, connection limit or read timeout: the proxy provides them, as in
-  the example. Do not expose port 8080 without it.
+- The server closes incomplete or idle connections within 30 seconds and caps how many are open on
+  each port. It has no rate limiting and no per-client limit: the proxy provides them, as in the
+  example. Do not expose port 8080 without it.
 - Secret detection is a safety net, not a guarantee. Do not store passwords here.
 - Run a single instance, and back up the volume.
 

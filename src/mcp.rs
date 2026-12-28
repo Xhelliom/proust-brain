@@ -2,10 +2,10 @@
 //!
 //! Two generations coexist: 2026-07-28 (version in `_meta` on every request) and the older
 //! versions with an `initialize` handshake. The presence of `_meta…protocolVersion` tells them apart.
-use crate::{App, store::Connection, tools, util::one_line};
+use crate::{App, MAX_BODY, read_body, store::Connection, tools, util::one_line};
 use axum::{
     Json,
-    body::Bytes,
+    body::Body,
     extract::State,
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
@@ -48,7 +48,7 @@ fn text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers.get(name)?.to_str().ok()
 }
 
-pub async fn endpoint(State(app): State<Arc<App>>, headers: HeaderMap, body: Bytes) -> Response {
+pub async fn endpoint(State(app): State<Arc<App>>, headers: HeaderMap, body: Body) -> Response {
     if headers.contains_key(header::ORIGIN) && !text(&headers, "origin").is_some_and(|o| app.origins.iter().any(|a| a == o)) {
         return (StatusCode::FORBIDDEN, "Origin not allowed.").into_response();
     }
@@ -56,7 +56,12 @@ pub async fn endpoint(State(app): State<Arc<App>>, headers: HeaderMap, body: Byt
         .and_then(|a| a.split_once(' '))
         .filter(|(scheme, _)| scheme.eq_ignore_ascii_case("bearer"))
         .map(|(_, t)| t.trim());
+    // The body is not read until the token is accepted.
     let Some(who) = token.and_then(|t| app.store.authenticate(t)) else { return unauthorized(&app) };
+    let body = match read_body(body, MAX_BODY).await {
+        Ok(body) => body,
+        Err(response) => return response,
+    };
 
     let Ok(request) = serde_json::from_slice::<Value>(&body) else {
         return fail(StatusCode::BAD_REQUEST, &Value::Null, PARSE_ERROR, "Invalid JSON");
