@@ -12,11 +12,34 @@ mod util;
 mod vault;
 mod web;
 
-use axum::{Router, extract::DefaultBodyLimit, routing::{get, post}};
-use std::{env, path::PathBuf, sync::Arc};
-use tokio::{net::TcpListener, signal::unix::{SignalKind, signal}};
+use axum::{
+    Router,
+    body::{Body, Bytes, to_bytes},
+    extract::{Request, State},
+    http::StatusCode,
+    middleware::{Next, from_fn_with_state},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use hyper::server::conn::http1;
+use hyper_util::{rt::{TokioIo, TokioTimer}, service::TowerToHyperService};
+use std::{env, path::PathBuf, pin::pin, sync::Arc, time::Duration};
+use tokio::{
+    net::TcpListener,
+    signal::unix::{SignalKind, signal},
+    sync::{Semaphore, watch},
+    time::{sleep, timeout},
+};
 
-const MAX_BODY: usize = 1024 * 1024;
+pub const MAX_BODY: usize = 1024 * 1024;
+/// Enough for the unauthenticated OAuth requests, and for one connection's read buffer.
+const SMALL_BODY: usize = 64 * 1024;
+/// Together under 30 seconds: the longest an incomplete request stays open.
+const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
+const BODY_TIMEOUT: Duration = Duration::from_secs(15);
+/// Per port, so that filling the public one leaves the private one reachable.
+const PUBLIC_CONNECTIONS: usize = 128;
+const PRIVATE_CONNECTIONS: usize = 64;
 
 pub struct App {
     pub public_url: String,
@@ -68,16 +91,18 @@ async fn stop() {
 
 /// Reachable by agents, protected by tokens.
 fn public_routes(app: Arc<App>) -> Router {
+    // `/mcp` reads its own body, once the token is checked.
+    let mcp = Router::new().route("/mcp", post(mcp::endpoint));
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
-        .route("/mcp", post(mcp::endpoint))
         .route("/.well-known/oauth-protected-resource", get(oauth::resource_metadata))
         .route("/.well-known/oauth-protected-resource/mcp", get(oauth::resource_metadata))
         .route("/.well-known/oauth-authorization-server", get(oauth::server_metadata))
         .route("/oauth/register", post(oauth::register))
         .route("/oauth/authorize", get(oauth::authorize))
         .route("/oauth/token", post(oauth::token))
-        .layer(DefaultBodyLimit::max(MAX_BODY))
+        .layer(from_fn_with_state(SMALL_BODY, buffered))
+        .merge(mcp)
         .with_state(app)
 }
 
@@ -92,8 +117,66 @@ fn private_routes(app: Arc<App>) -> Router {
         .route("/agents", get(pages::connections))
         .route("/agents/revoke", post(pages::revoke))
         .route("/agents/token", post(pages::create_token))
-        .layer(DefaultBodyLimit::max(MAX_BODY))
+        .layer(from_fn_with_state(MAX_BODY, buffered))
         .with_state(app)
+}
+
+/// A whole body, within `BODY_TIMEOUT` and `limit` bytes.
+pub async fn read_body(body: Body, limit: usize) -> Result<Bytes, Response> {
+    match timeout(BODY_TIMEOUT, to_bytes(body, limit)).await {
+        Ok(Ok(bytes)) => Ok(bytes),
+        Ok(Err(_)) => Err(StatusCode::PAYLOAD_TOO_LARGE.into_response()),
+        Err(_) => Err(StatusCode::REQUEST_TIMEOUT.into_response()),
+    }
+}
+
+/// Reads the body before the handler runs, so that no handler waits on a slow client.
+async fn buffered(State(limit): State<usize>, request: Request, next: Next) -> Response {
+    let (parts, body) = request.into_parts();
+    match read_body(body, limit).await {
+        Ok(bytes) => next.run(Request::from_parts(parts, bytes.into())).await,
+        Err(response) => response,
+    }
+}
+
+/// HTTP/1 with a deadline on headers (which also closes idle connections) and at most
+/// `connections` open at once: beyond that, new ones wait in the kernel's queue.
+async fn serve(listener: TcpListener, router: Router, connections: usize, stop: impl Future<Output = ()>) {
+    let slots = Arc::new(Semaphore::new(connections));
+    let (closing, closed) = watch::channel(());
+    let mut stop = pin!(stop);
+    loop {
+        let next = async {
+            let slot = slots.clone().acquire_owned().await.expect("never closed");
+            (slot, listener.accept().await)
+        };
+        let (slot, accepted) = tokio::select! { next = next => next, _ = &mut stop => break };
+        let stream = match accepted {
+            Ok((stream, _)) => stream,
+            Err(e) => {
+                eprintln!("accept: {e}");
+                sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let (service, mut closed) = (TowerToHyperService::new(router.clone()), closed.clone());
+        tokio::spawn(async move {
+            let mut http = http1::Builder::new();
+            http.timer(TokioTimer::new()).header_read_timeout(HEADER_TIMEOUT).max_buf_size(SMALL_BODY);
+            let mut connection = pin!(http.serve_connection(TokioIo::new(stream), service));
+            // A failed connection is the client's business: nothing to log.
+            tokio::select! {
+                _ = connection.as_mut() => {}
+                _ = closed.changed() => {
+                    connection.as_mut().graceful_shutdown();
+                    let _ = connection.await;
+                }
+            }
+            drop(slot);
+        });
+    }
+    drop((listener, closing));
+    let _ = slots.acquire_many(connections as u32).await;
 }
 
 async fn run() -> Result<(), String> {
@@ -105,11 +188,8 @@ async fn run() -> Result<(), String> {
     };
     let (a, b) = (bind("PUBLIC_ADDR", "0.0.0.0:8080").await?, bind("PRIVATE_ADDR", "0.0.0.0:8081").await?);
     eprintln!("proust-brain ready: {}", app.resource());
-    let (x, y) = tokio::join!(
-        axum::serve(a, public).with_graceful_shutdown(stop()),
-        axum::serve(b, private).with_graceful_shutdown(stop())
-    );
-    x.and(y).map_err(|e| e.to_string())
+    tokio::join!(serve(a, public, PUBLIC_CONNECTIONS, stop()), serve(b, private, PRIVATE_CONNECTIONS, stop()));
+    Ok(())
 }
 
 #[tokio::main(flavor = "current_thread")]

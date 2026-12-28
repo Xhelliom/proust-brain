@@ -1,9 +1,10 @@
 //! Integration tests: both real routers, a temporary volume, the real `git`.
-use crate::{App, private_routes, public_routes, store, util::{now, random_secret, sha256_b64}, vault};
+use crate::{App, private_routes, public_routes, serve, store, util::{now, random_secret, sha256_b64}, vault};
 use axum::{Router, body::Body, http::{Request, Response, StatusCode, header}};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
-use std::{fs, path::{Path, PathBuf}, process::Command, sync::Arc, time::{Duration, Instant}};
+use std::{fs, net::SocketAddr, path::{Path, PathBuf}, process::Command, sync::Arc, time::{Duration, Instant}};
+use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, net::{TcpListener, TcpStream}};
 use tower::ServiceExt;
 
 struct Env {
@@ -535,4 +536,130 @@ async fn unknown_parameters_are_refused() {
     assert_eq!(refusal, "Unknown parameter: dossier. Accepted: folder, stack, status, type.");
     assert!(e.tool(&t, "read", json!({ "path": "projects/b.md" })).await.is_err(), "a refused write changes nothing");
     assert!(e.tool(&t, "read", json!({ "path": "projects/a.md" })).await.unwrap().contains("# A"), "a refused edit changes nothing");
+}
+
+/// Serves a router on a free loopback port, with a given connection cap.
+async fn listen(router: Router, connections: usize) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(serve(listener, router, connections, std::future::pending()));
+    addr
+}
+
+async fn open_with(addr: SocketAddr, sent: &str) -> TcpStream {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream.write_all(sent.as_bytes()).await.unwrap();
+    stream
+}
+
+/// Everything the server sends until it closes the connection, or `None` if it is still open after `limit`.
+async fn until_closed(stream: &mut TcpStream, limit: Duration) -> Option<String> {
+    let mut received = Vec::new();
+    let read = tokio::time::timeout(limit, stream.read_to_end(&mut received)).await.ok()?;
+    // A reset also closes the connection.
+    let _ = read;
+    Some(String::from_utf8_lossy(&received).into_owned())
+}
+
+fn head(path: &str, extra: &str, length: usize) -> String {
+    format!("POST {path} HTTP/1.1\r\nhost: c\r\nconnection: close\r\n{extra}content-length: {length}\r\n\r\n")
+}
+
+#[tokio::test(start_paused = true)]
+async fn incomplete_requests_are_closed_within_30_seconds() {
+    let env = env();
+    let public = listen(public_routes(env.app.clone()), 16).await;
+    let private = listen(private_routes(env.app.clone()), 16).await;
+    let bearer = format!("authorization: Bearer {}\r\n", env.token());
+    let form = format!("content-type: {FORM}\r\nx-authentik-username: moi\r\n");
+    let cases = [
+        (public, String::new()),
+        (public, "POST /mcp HTTP/1.1\r\nhost: c\r\n".into()),
+        (public, head("/mcp", &bearer, 100) + "{"),
+        (public, head("/oauth/register", "content-type: application/json\r\n", 100) + "{"),
+        (public, head("/oauth/token", &form, 100) + "a"),
+        (public, "GET /healthz HTTP/1.1\r\nhost: c\r\n\r\n".into()),
+        (private, String::new()),
+        (private, "GET / HTTP/1.1\r\n".into()),
+        (private, head("/edit", &form, 100) + "a"),
+    ];
+    for (addr, sent) in cases {
+        let mut stream = open_with(addr, &sent).await;
+        assert!(until_closed(&mut stream, Duration::from_secs(30)).await.is_some(), "still open: {sent:?}");
+    }
+}
+
+#[tokio::test]
+async fn mcp_checks_the_token_before_reading_the_body() {
+    let env = env();
+    let public = listen(public_routes(env.app.clone()), 4).await;
+    for authorization in ["", "authorization: Bearer proust_unknown\r\n"] {
+        let mut stream = open_with(public, &head("/mcp", authorization, 1000)).await;
+        let answer = until_closed(&mut stream, Duration::from_secs(5)).await.expect("waited for the body");
+        assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
+    }
+}
+
+#[tokio::test]
+async fn open_connections_are_capped_per_port() {
+    let env = env();
+    let public = listen(public_routes(env.app.clone()), 2).await;
+    let private = listen(private_routes(env.app.clone()), 2).await;
+    let get = "GET /healthz HTTP/1.1\r\nhost: c\r\nconnection: close\r\n\r\n";
+    let held = [open_with(public, "").await, open_with(public, "").await];
+    let mut extra = open_with(public, get).await;
+    assert!(until_closed(&mut extra, Duration::from_millis(500)).await.is_none(), "served above the cap");
+
+    let owner = "GET / HTTP/1.1\r\nhost: c\r\nconnection: close\r\nx-authentik-username: moi\r\n\r\n";
+    let mut stream = open_with(private, owner).await;
+    let answer = until_closed(&mut stream, Duration::from_secs(5)).await.expect("private port unreachable");
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+
+    drop(held);
+    assert!(until_closed(&mut extra, Duration::from_secs(5)).await.is_some_and(|a| a.ends_with("ok")));
+}
+
+/// One request on a kept-alive connection; returns the status line and the body.
+async fn exchange(stream: &mut BufReader<TcpStream>, request: String) -> (String, String) {
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let (mut status, mut length) = (String::new(), 0);
+    stream.read_line(&mut status).await.unwrap();
+    loop {
+        let mut line = String::new();
+        stream.read_line(&mut line).await.unwrap();
+        if let Some(value) = line.strip_prefix("content-length: ") {
+            length = value.trim().parse().unwrap();
+        }
+        if line == "\r\n" {
+            break;
+        }
+    }
+    let mut body = vec![0; length];
+    stream.read_exact(&mut body).await.unwrap();
+    (status, String::from_utf8(body).unwrap())
+}
+
+#[tokio::test]
+async fn a_client_calls_the_six_tools_over_one_connection() {
+    let env = env();
+    let token = env.token();
+    let addr = listen(public_routes(env.app.clone()), 4).await;
+    let mut stream = BufReader::new(TcpStream::connect(addr).await.unwrap());
+    let large = "x".repeat(200 * 1024);
+    let calls = [
+        ("write", json!({ "path": "projects/a.md", "content": "---\nsummary: a\n---\nalpha\n", "summary": "test" })),
+        ("edit", json!({ "path": "projects/a.md", "old_text": "alpha", "new_text": "beta", "summary": "test" })),
+        ("read", json!({ "path": "projects/a.md" })),
+        ("search", json!({ "query": "beta" })),
+        ("list", json!({})),
+        ("related", json!({ "path": "projects/a.md", "padding": large })),
+    ];
+    for (name, args) in calls {
+        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } }).to_string();
+        let request = format!("POST /mcp HTTP/1.1\r\nhost: c\r\nauthorization: Bearer {token}\r\ncontent-length: {}\r\n\r\n{call}", call.len());
+        let (status, body) = exchange(&mut stream, request).await;
+        assert!(status.starts_with("HTTP/1.1 200"), "{name}: {status}");
+        // `related` is sent with an argument it does not know, to carry a large body.
+        assert!(name == "related" || body.contains("\"isError\":false"), "{name}: {body}");
+    }
 }

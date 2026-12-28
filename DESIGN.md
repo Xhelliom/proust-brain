@@ -28,7 +28,7 @@ Human ── auth proxy ──► port 8081: everything else (/, /note, /edit, /
 
 | File | Role |
 |---|---|
-| `main.rs` | Configuration, routes for both ports |
+| `main.rs` | Configuration, routes and connections for both ports |
 | `mcp.rs` | MCP protocol: 2026-07-28 and the `initialize` versions |
 | `tools.rs` | `search`, `list`, `read`, `related`, `edit`, `write` |
 | `vault.rs` | Files and commits |
@@ -42,8 +42,9 @@ Human ── auth proxy ──► port 8081: everything else (/, /note, /edit, /
 
 - **The pages on port 8081 trust the identity header.** Only the authentication proxy may reach that
   port, never through an unauthenticated route. The README shows how to isolate it.
-- Rate limits, connection limits and read timeouts are the reverse proxy's job; the server has none.
-  A route added to port 8080 must be added to the README's nginx example, which carries them.
+- Rate limits and per-client limits are the reverse proxy's job. The server only bounds the time to
+  receive a request and the connections open on each port, and `/mcp` reads no body before the token
+  is accepted. A route added to port 8080 must be added to the README's nginx example, which carries them.
 - Single instance: the index and Git assume one process (one replica, `Recreate`).
 - `write` requires the version that was read. `edit` requires the old passage to appear exactly once.
 - Agents cannot write `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` or `README.md` (in any folder), nor `templates/`.

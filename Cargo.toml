@@ -10,6 +10,9 @@ axum = { version = "0.8", default-features = false, features = ["http1", "tokio"
 base64 = "0.22"
 getrandom = "0.3"
 hmac = "0.12"
+# Already under axum; used directly to set the header deadline.
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["service", "tokio"] }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }
 regex-lite = "0.1"
 rusqlite = { version = "0.44", features = ["bundled"] }
@@ -17,12 +20,12 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 subtle = "2"
-tokio = { version = "1", features = ["rt", "net", "macros", "signal"] }
+tokio = { version = "1", features = ["rt", "net", "macros", "signal", "sync", "time"] }
 url = "2"
 
 [dev-dependencies]
 http-body-util = "0.1"
-tokio = { version = "1", features = ["time"] }
+tokio = { version = "1", features = ["io-util", "test-util"] }
 tower = { version = "0.5", features = ["util"] }
 
 [profile.release]
