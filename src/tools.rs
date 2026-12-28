@@ -53,7 +53,7 @@ pub fn definitions(can_write: bool) -> Vec<Value> {
             "description": "Follows a note's relations in the graph. To find what depends on a machine or service, use the incoming direction.",
             "inputSchema": schema(json!({ "path": path,
                 "direction": { "type": "string", "enum": ["incoming", "outgoing", "both"], "description": "Defaults to both" },
-                "depth": { "type": "integer", "minimum": 1, "maximum": MAX_DEPTH, "description": "How many relations to chain; defaults to 1" } }), &["path"]) }),
+                "depth": { "type": "integer", "minimum": 1, "maximum": MAX_DEPTH, "description": "How many relations to chain; defaults to 1. Beyond the first level, only hosted_on and depends_on are followed" } }), &["path"]) }),
     ];
     if can_write {
         let annotations = json!({ "readOnlyHint": false, "destructiveHint": true, "openWorldHint": false });

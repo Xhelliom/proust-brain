@@ -13,7 +13,8 @@ One container, one volume, a few MB of RAM. No LLM and no database to install.
 
 - **MCP tools**: `search`, `list`, `read`, `related`, `edit`, `write`.
 - **Graph**: relations are declared in the notes' front matter, and `related` follows them both ways.
-  For example: "what depends on this machine?"
+  For example: "what depends on this machine?" Beyond the first level, it only chains `hosted_on` and
+  `depends_on`.
 - **History**: one local Git commit per write.
 - **Access**: OAuth 2.1 with PKCE, or one token per agent, read-only or read-write.
 
