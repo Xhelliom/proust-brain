@@ -3,7 +3,7 @@ use crate::{App, private_routes, public_routes, serve, store, util::{now, random
 use axum::{Router, body::Body, http::{Request, Response, StatusCode, header}};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
-use std::{fs, net::SocketAddr, path::{Path, PathBuf}, process::Command, sync::Arc, time::{Duration, Instant}};
+use std::{fs, net::SocketAddr, path::{Path, PathBuf}, os::unix::fs::PermissionsExt, process::Command, sync::Arc, time::{Duration, Instant}};
 use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, net::{TcpListener, TcpStream}};
 use tower::ServiceExt;
 
@@ -662,4 +662,140 @@ async fn a_client_calls_the_six_tools_over_one_connection() {
         // `related` is sent with an argument it does not know, to carry a large body.
         assert!(name == "related" || body.contains("\"isError\":false"), "{name}: {body}");
     }
+}
+
+/// One sample per recognisable format, built at runtime so that no scanner takes them for real.
+fn secret_samples() -> Vec<String> {
+    vec![
+        format!("token proust_{}x", "Ab1".repeat(14)),
+        format!("Authorization: Bearer {}", "a1B2c3D4".repeat(5)),
+        format!("AWS_SECRET_ACCESS_KEY={}", ["wJalrXUtnFEMI", "K7MDENG", "bPxRfiCYEXAMPLEKEY"].join("/")),
+        format!("password: {}", ["Ab3", "xY9kLm2Qp"].join("/")),
+        "password: CorrectHorseBattery".into(),
+        "SECRET_KEY=a8f3kd9s0dkf3j4h".into(),
+        format!("AIza{}", "Sy1a2B3c4".repeat(4)),
+        format!("sk_live_{}", "4eC39HqLyjWZ".repeat(2)),
+        format!("npm_{}", "a1B2".repeat(9)),
+        format!("123456789:AAH{}", "a1B2".repeat(8)),
+        "le mot de passe est Azerty1234".into(),
+        "the password is Azerty1234".into(),
+        "password Azerty1234".into(),
+        "password-Azerty1234".into(),
+    ]
+}
+
+/// Ordinary notes: they talk about secrets, or say where one is stored.
+const ORDINARY: &[&str] = &[
+    "The password is stored in Vaultwarden, under homelab.",
+    "Le mot de passe est dans le gestionnaire de mots de passe.",
+    "Le mot de passe est rangé dans Vaultwarden (dossier Homelab).",
+    "Mot de passe : voir KeePassXC",
+    "password: KeePassXC",
+    "Password: managed by Bitwarden",
+    "password: Vaultwarden/Homelab/NAS",
+    "token: secret/homelab/app1",
+    "api_key: op://homelab/nas/api-key",
+    "SECRET_KEY_FILE=/run/secrets/django_key",
+    "SECRET_KEY=/run/secrets/key1",
+    "AWS_SECRET_ACCESS_KEY is read from ~/.aws/credentials",
+    "password: ${DB_PASSWORD1}",
+    "Authorization: Bearer $PROUST_BRAIN_TOKEN",
+    "\"Authorization\": \"Bearer {env:PROUST_BRAIN_TOKEN}\"",
+    "Send the header Authorization: Bearer <token>.",
+    "Bearer authentication is required.",
+    "Set PROUST_BRAIN_TOKEN in the shell profile.",
+    "The token expires after 3600 seconds.",
+    "Les jetons et mots de passe sont renouvelés chaque année.",
+    "Password authentication is disabled on the NAS; use SSH keys.",
+    "The password policy requires 12 characters.",
+    "PasswordAuthentication no",
+    "Le token GitHub est dans le trousseau du portable.",
+    "npm_config_cache=/var/cache/npm",
+    "token: GoogleSecretManager",
+];
+
+#[tokio::test]
+async fn secrets_are_refused_in_content_path_and_summary() {
+    let e = env();
+    let t = e.token();
+    for (i, secret) in secret_samples().iter().enumerate() {
+        let content = e.create(&t, &format!("projects/c{i}.md"), &format!("{secret}\n")).await;
+        assert!(content.is_err_and(|m| m.contains("secret")), "content: {secret}");
+        let summary = e.tool(&t, "write", json!({ "path": format!("projects/s{i}.md"), "content": "x\n", "summary": secret })).await;
+        assert!(summary.is_err_and(|m| m.contains("secret")), "summary: {secret}");
+        assert!(e.create(&t, &format!("projects/{secret}.md"), "x\n").await.is_err(), "path: {secret}");
+    }
+    let folder = e.create(&t, "password Azerty1234/note.md", "x\n").await;
+    assert!(folder.is_err_and(|m| m.contains("secret")), "folder name");
+    // The commit message turns line breaks and tabs into spaces: what is committed is checked.
+    for gap in ["\n", "\t", "\r\n"] {
+        for summary in [format!("password:{gap}Azerty1234"), format!("password{gap}Azerty1234"), format!("Bearer{gap}{}", "a1B2c3D4".repeat(5))] {
+            let done = e.tool(&t, "write", json!({ "path": "projects/gap.md", "content": "x\n", "summary": summary })).await;
+            assert!(done.is_err_and(|m| m.contains("secret")), "summary: {summary:?}");
+        }
+    }
+    let long = format!("{} password Azerty1234", "a".repeat(190));
+    assert!(e.tool(&t, "write", json!({ "path": "projects/long.md", "content": "x\n", "summary": long })).await.is_err(), "truncated summary");
+    assert_eq!(e.git(&["rev-list", "--count", "HEAD"]).trim(), "1", "only the seed commit");
+}
+
+#[tokio::test]
+async fn ordinary_sentences_about_secrets_are_accepted() {
+    let e = env();
+    let t = e.token();
+    for (i, sentence) in ORDINARY.iter().enumerate() {
+        let done = e.tool(&t, "write", json!({ "path": format!("projects/o{i}.md"), "content": format!("{sentence}\n"), "summary": sentence })).await;
+        assert!(done.is_ok(), "{sentence}: {done:?}");
+    }
+    for path in ["projects/password rotation.md", "projects/reset-password-procedure.md", "homelab/token-ring.md"] {
+        e.create(&t, path, "x\n").await.unwrap();
+    }
+}
+
+/// Every file and folder of the notes, and the index, without any right for group or others.
+fn assert_private(data: &Path) {
+    let mut left = vec![data.join("notes"), data.join("index.db")];
+    while let Some(path) = left.pop() {
+        let meta = fs::symlink_metadata(&path).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o077, 0, "{}", path.display());
+        if meta.is_dir() {
+            left.extend(fs::read_dir(&path).unwrap().map(|f| f.unwrap().path()));
+        }
+    }
+}
+
+fn open_up(path: &Path) {
+    let dir = path.is_dir();
+    fs::set_permissions(path, fs::Permissions::from_mode(if dir { 0o755 } else { 0o644 })).unwrap();
+    if dir {
+        fs::read_dir(path).unwrap().for_each(|f| open_up(&f.unwrap().path()));
+    }
+}
+
+#[tokio::test]
+async fn notes_and_index_are_private_on_new_and_existing_volumes() {
+    let e = env();
+    let t = e.token();
+    e.create(&t, "projects/sub/a.md", "# A\n").await.unwrap();
+    assert_private(&e.dir);
+    open_up(&e.dir.join("notes"));
+    open_up(&e.dir.join("index.db"));
+    let again = Env { app: open(&e.dir), dir: e.dir.clone() };
+    assert_private(&again.dir);
+}
+
+#[tokio::test]
+async fn removing_the_history_purges_a_secret() {
+    let e = env();
+    let t = e.token();
+    fs::write(e.dir.join("notes/leak.md"), "hunter-two-was-here\n").unwrap();
+    let e2 = Env { app: open(&e.dir), dir: e.dir.clone() };
+    let version = crate::util::content_version("hunter-two-was-here\n");
+    e2.tool(&t, "write", json!({ "path": "leak.md", "content": "clean\n", "version": version, "summary": "fix" })).await.unwrap();
+    assert!(e2.git(&["log", "-p"]).contains("hunter-two"));
+    // The procedure of the README.
+    fs::remove_dir_all(e2.dir.join("notes/.git")).unwrap();
+    let e3 = Env { app: open(&e.dir), dir: e.dir.clone() };
+    assert!(!e3.git(&["log", "-p", "--all"]).contains("hunter-two"));
+    assert_eq!(e3.git(&["rev-list", "--count", "--all"]).trim(), "1");
 }

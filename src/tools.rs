@@ -238,11 +238,14 @@ fn missing(index: &Index, path: &str) -> Result<String, String> {
 fn prepare(args: &Value) -> Result<(String, String), String> {
     let path = notes::check_path(need(args, "path")?)?;
     notes::check_writable(&path)?;
-    let summary = one_line(need(args, "summary")?, 200);
+    refuse_secret_in_path(&path)?;
+    let raw = need(args, "summary")?;
+    // As it will be committed (line breaks become spaces), but before truncation can cut a secret short.
+    refuse_secret(&one_line(raw, usize::MAX))?;
+    let summary = one_line(raw, 200);
     if summary.is_empty() {
         return Err("Describe the change in summary.".into());
     }
-    refuse_secret(&summary)?;
     Ok((path.clone(), format!("{path}: {summary}")))
 }
 
@@ -251,6 +254,11 @@ fn refuse_secret(text: &str) -> Result<(), String> {
         Some(kind) => Err(format!("Refused: the text seems to contain a secret ({kind}). Only write down where it is stored.")),
         None => Ok(()),
     }
+}
+
+/// File and folder names end up in the history too.
+fn refuse_secret_in_path(path: &str) -> Result<(), String> {
+    path.trim_end_matches(".md").split('/').try_for_each(refuse_secret)
 }
 
 fn check_size(text: &str) -> Result<(), String> {
@@ -302,6 +310,7 @@ fn author(who: &Connection) -> String {
 /// Creates the note if `version` is empty; otherwise replaces it, provided it has not changed since that version.
 pub fn replace(app: &App, path: &str, author: &str, message: &str, content: &str, version: &str) -> Result<crate::vault::Written, String> {
     check_size(content)?;
+    refuse_secret_in_path(path)?;
     refuse_secret(content)?;
     notes::check_front_matter(content)?;
     let mut next = content.to_string();

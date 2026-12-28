@@ -9,7 +9,7 @@ const EXCERPT_CHARS: usize = 200;
 /// Generated from the front matter: never a file.
 pub const INDEX: &str = "index.md";
 /// Instructions some agents load on their own, from any folder: reserved for the human.
-const PROTECTED: [&str; 5] = ["agents.md", "claude.md", "claude.local.md", "gemini.md", "readme.md"];
+const PROTECTED: [&str; 6] = ["agents.md", "agents.override.md", "claude.md", "claude.local.md", "gemini.md", "readme.md"];
 const TEMPLATES_DIR: &str = "templates/";
 /// Relation given to links in the text, as opposed to those in the front matter.
 const MENTION: &str = "mentions";
@@ -365,11 +365,17 @@ pub fn find_secret(text: &str) -> Option<&'static str> {
         [
             ("private key", r"-----BEGIN [A-Z ]*PRIVATE KEY"),
             ("age key", r"AGE-SECRET-KEY-1[0-9A-Z]{20,}"),
+            ("proust-brain token", r"\bproust_[A-Za-z0-9_-]{40,}"),
             ("GitHub token", r"\b(gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})"),
             ("GitLab token", r"\bglpat-[A-Za-z0-9_-]{20,}"),
+            ("npm token", r"\bnpm_[A-Za-z0-9]{36}"),
             ("AWS key", r"\b(AKIA|ASIA)[0-9A-Z]{16}\b"),
+            ("AWS key", r#"(?i)aws_secret_access_key["'`* ]*[:=]["'`* ]*[a-z0-9/+]{40}"#),
+            ("Google API key", r"\bAIza[0-9A-Za-z_-]{35}"),
             ("API key", r"\bsk-[A-Za-z0-9_-]{20,}"),
+            ("Stripe key", r"\b[rs]k_(live|test)_[0-9A-Za-z]{20,}"),
             ("Slack token", r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
+            ("Telegram bot token", r"\b[0-9]{8,10}:AA[A-Za-z0-9_-]{32,}"),
             ("JWT", r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\."),
             ("credentials in a URL", r"[a-z][a-z0-9+.-]*://[^\s/:@]+:[^\s/@]{6,}@"),
         ]
@@ -379,20 +385,56 @@ pub fn find_secret(text: &str) -> Option<&'static str> {
     if let Some((name, _)) = rules.iter().find(|(_, re)| re.is_match(text)) {
         return Some(name);
     }
-    static ASSIGN: OnceLock<Regex> = OnceLock::new();
-    let assign = ASSIGN.get_or_init(|| {
-        Regex::new(r#"(?i)(mot de passe|mdp|password|passwd|secret|token|api[_ -]?key|cl[eé] api)["'`* ]*[:=]["'`* ]*([^\s"'`]{8,})"#)
-            .expect("assignment pattern")
+    // "key: value", "KEY=value", "Bearer value" and, for passwords only, "password is value".
+    static ASSIGN: OnceLock<[Regex; 3]> = OnceLock::new();
+    let [assign, bearer, loose] = ASSIGN.get_or_init(|| {
+        [
+            r#"(?i)(mot de passe|mdp|password|passwd|secret|token|api[_ -]?key|cl[eé] api)(?:[_-](?:access[_-])?key)?(?: +(?:est|is))?["'`* ]*[:=]["'`* ]*([^\s"'`]{8,})"#,
+            r"(?i)\bbearer +([A-Za-z0-9._~+/=-]{16,})",
+            r#"(?i)(?:mot de passe|mdp|password|passwd)(?: +(?:est|is) +|[ _-]+)["'`*]*([^\s"'`]{8,})"#,
+        ]
+        .map(|re| Regex::new(re).expect("assignment pattern"))
     });
-    assign.captures_iter(text).find_map(|c| {
-        let value = &c[2];
-        let looks_secret = value.chars().any(|x| x.is_ascii_digit())
-            && value.chars().any(char::is_alphabetic)
-            && !value.contains("[[")
-            && !value.contains('/')
-            && !value.starts_with(['$', '<', '{']);
-        looks_secret.then_some("password or key")
-    })
+    let trim = |value: &str| value.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', '*']).to_string();
+    let found = |re: &Regex, secret: fn(&str) -> bool| re.captures_iter(text).any(|c| secret(&trim(&c[1])));
+    let assigned = assign.captures_iter(text).any(|c| {
+        let (keyword, value) = (c[1].to_lowercase(), trim(&c[2]));
+        // Only a password is expected to be words: "token: GoogleSecretManager" says where it is.
+        let password = ["mot", "mdp", "pass"].iter().any(|p| keyword.starts_with(p));
+        is_value(&value) || (password && is_passphrase(&value))
+    });
+    (assigned || found(bearer, is_mixed) || found(loose, is_strong)).then_some("password or key")
+}
+
+fn is_mixed(value: &str) -> bool {
+    value.chars().any(|c| c.is_ascii_digit()) && value.chars().any(char::is_alphabetic)
+}
+
+/// Digits, lowercase and uppercase: without `:` or `=`, anything less is taken for prose.
+fn is_strong(value: &str) -> bool {
+    is_mixed(value) && value.chars().any(char::is_lowercase) && value.chars().any(char::is_uppercase) && !is_reference(value)
+}
+
+/// What follows `:` or `=`: letters with digits.
+fn is_value(value: &str) -> bool {
+    is_mixed(value) && !is_reference(value)
+}
+
+/// Several words glued together, such as "CorrectHorseBattery".
+fn is_passphrase(value: &str) -> bool {
+    let chars: Vec<char> = value.chars().collect();
+    let humps = chars.windows(2).filter(|w| w[0].is_lowercase() && w[1].is_uppercase()).count();
+    chars.len() >= 16 && humps >= 2 && chars.iter().all(|c| c.is_alphabetic())
+}
+
+/// Where a secret is stored, not the secret: a placeholder, a link, a path or an address.
+fn is_reference(value: &str) -> bool {
+    value.contains("[[")
+        || value.contains("://")
+        || value.starts_with(['$', '<', '{', '/', '~', '.'])
+        // A path, unless one of its parts looks random.
+        || (value.contains('/')
+            && !value.split('/').any(|part| is_mixed(part) && part.chars().any(char::is_lowercase) && part.chars().any(char::is_uppercase)))
 }
 
 #[cfg(test)]
@@ -411,7 +453,7 @@ mod tests {
 
     #[test]
     fn rules_and_templates_are_protected() {
-        for p in ["AGENTS.md", "Claude.md", "README.md", "templates/project.md", "Templates/x.md", "projects/CLAUDE.md", "a/b/agents.md", "index.md"] {
+        for p in ["AGENTS.md", "AGENTS.override.md", "a/Agents.Override.md", "Claude.md", "README.md", "templates/project.md", "Templates/x.md", "projects/CLAUDE.md", "a/b/agents.md", "index.md"] {
             assert!(check_writable(p).is_err(), "{p}");
         }
         assert!(check_writable("projects/index.md").is_ok());
