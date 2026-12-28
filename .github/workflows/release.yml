@@ -6,10 +6,12 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
   image:
+    permissions:
+      contents: read
+      packages: write
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -19,16 +21,31 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0 # the check below needs the history of main
           persist-credentials: false
+      - name: Refuse a tag outside main
+        run: |
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::The tagged commit is not on main."
+            exit 1
+          fi
       - name: Test and build
         run: docker build --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" -t "$IMAGE:$TAG" .
       - name: Push
         env:
           TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker push "$IMAGE:$TAG"
-          if [ "$PRERELEASE" = false ]; then
-            docker tag "$IMAGE:$TAG" "$IMAGE:latest"
-            docker push "$IMAGE:latest"
+          # latest moves only to the highest stable version, written vX.Y.Z or X.Y.Z.
+          version='^v?[0-9]+\.[0-9]+\.[0-9]+$'
+          if [ "$PRERELEASE" = false ] && [[ $TAG =~ $version ]]; then
+            releases=$(gh release list --repo "$GITHUB_REPOSITORY" --exclude-drafts \
+              --exclude-pre-releases --limit 1000 --json tagName --jq '.[].tagName')
+            highest=$(grep -E "$version" <<<"$releases" | sed 's/^v//' | sort -V | tail -n 1)
+            if [ "${TAG#v}" = "$highest" ]; then
+              docker tag "$IMAGE:$TAG" "$IMAGE:latest"
+              docker push "$IMAGE:latest"
+            fi
           fi
