@@ -1,6 +1,6 @@
 //! Markdown notes: allowed paths, simple YAML front matter, links, secret detection.
 use regex_lite::Regex;
-use std::{cmp::Reverse, collections::BTreeMap, fs, path::Path, sync::OnceLock};
+use std::{cmp::Reverse, collections::{BTreeMap, HashSet}, fs, path::Path, sync::OnceLock};
 
 pub const MAX_NOTE_BYTES: usize = 256 * 1024;
 const MAX_PATH_CHARS: usize = 200;
@@ -13,6 +13,8 @@ const PROTECTED: [&str; 6] = ["agents.md", "agents.override.md", "claude.md", "c
 const TEMPLATES_DIR: &str = "templates/";
 /// Relation given to links in the text, as opposed to those in the front matter.
 const MENTION: &str = "mentions";
+/// A relation name is copied for every link under it: its length is bounded.
+const MAX_RELATION_CHARS: usize = 64;
 
 pub struct Note {
     pub path: String,
@@ -48,12 +50,14 @@ impl Note {
     pub fn relations(&self) -> Vec<(String, String)> {
         let mut out: Vec<(String, String)> = Vec::new();
         for (key, values) in &self.meta {
-            out.extend(values.iter().flat_map(|v| link_targets(v)).map(|t| (key.clone(), name_key(&t))));
+            let relation: String = key.chars().take(MAX_RELATION_CHARS).collect();
+            out.extend(values.iter().flat_map(|v| link_targets(v)).map(|t| (relation.clone(), name_key(&t))));
         }
+        let mut seen: HashSet<String> = out.iter().map(|(_, t)| t.clone()).collect();
         for line in prose(body(&self.text)) {
             // Skip `inline code`: every other segment between backticks.
             for target in line.split('`').step_by(2).flat_map(link_targets).map(|t| name_key(&t)) {
-                if !out.iter().any(|(_, t)| *t == target) {
+                if seen.insert(target.clone()) {
                     out.push((MENTION.into(), target));
                 }
             }
@@ -187,6 +191,8 @@ fn front_matter(text: &str) -> BTreeMap<String, Vec<String>> {
         return meta;
     }
     let mut key = String::new();
+    // Where dash items go: looking the key up again for each one would not be linear.
+    let mut current: Option<&mut Vec<String>> = None;
     let mut lines = lines.take_while(|l| l.trim_end() != "---").peekable();
     while let Some(line) = lines.next() {
         let item = line.trim_start().strip_prefix("- ");
@@ -208,48 +214,87 @@ fn front_matter(text: &str) -> BTreeMap<String, Vec<String>> {
             block_values(&block.join(" "))
         } else {
             let first = Some(raw.trim()).filter(|v| !v.starts_with('#')).unwrap_or("");
-            let mut value = uncomment(first).unwrap_or(first).to_string();
+            let (mut value, mut quotes) = (String::new(), Quotes::default());
+            quotes.push(&mut value, first);
             // Inside an open quote every indented line is text; outside, a list or a `key:` is not.
             while let Some(next) = lines.next_if(|next| {
                 let t = next.trim();
-                deeper(next) && (uncomment(&value).is_none() || !(t == "-" || t.starts_with("- ") || t.ends_with(':') || t.contains(": ")))
+                deeper(next) && (quotes.open.is_some() || !(t == "-" || t.starts_with("- ") || t.ends_with(':') || t.contains(": ")))
             }) {
                 let next = next.trim();
-                if next.is_empty() || (next.starts_with('#') && uncomment(&value).is_some()) {
+                if next.is_empty() || (next.starts_with('#') && quotes.open.is_none()) {
                     continue;
                 }
-                value = format!("{value} {next}").trim_start().to_string();
-                value = uncomment(&value).unwrap_or(&value).to_string();
+                quotes.push(&mut value, next);
             }
             values(&value)
         };
-        match item {
-            None => _ = meta.insert(key.clone(), read),
-            Some(_) if !key.is_empty() => meta.entry(key.clone()).or_default().extend(read),
-            Some(_) => {}
+        if item.is_none() {
+            let values = meta.entry(key.clone()).or_default();
+            *values = read;
+            current = (!key.is_empty()).then_some(values);
+        } else if let Some(values) = current.as_mut() {
+            values.extend(read);
         }
     }
     meta
 }
 
-/// The value without its comment: a " #" between quotes is text. `None` while a quote stays open.
-fn uncomment(v: &str) -> Option<&str> {
-    let list = v.starts_with('[');
-    // A quote only opens a value, or an item of an inline list: not the one in "it's".
-    let (mut quote, mut at_start) = (None, true);
-    let mut chars = v.char_indices().peekable();
-    while let Some((i, c)) = chars.next() {
-        match quote {
-            Some('"') if c == '\\' => _ = chars.next(),
-            Some('\'') if c == '\'' && chars.next_if(|&(_, n)| n == '\'').is_some() => {}
-            Some(q) if c == q => quote = None,
-            Some(_) => {}
-            None if at_start && (c == '"' || c == '\'') => (quote, at_start) = (Some(c), false),
-            None if c == ' ' && v[i + 1..].starts_with('#') => return Some(&v[..i]),
-            None => at_start = (at_start && c == ' ') || (list && (c == '[' || c == ',')),
+/// Where quoting stands at the end of a value, so that a continued value is never read again.
+#[derive(Default)]
+struct Quotes {
+    open: Option<char>,
+    /// Past the start of the value or of a list item.
+    inside: bool,
+    list: bool,
+    /// A backslash ended what was read.
+    escaped: bool,
+}
+
+impl Quotes {
+    /// Reads more text and returns where its comment starts: a " #" between quotes is text.
+    fn scan(&mut self, text: &str) -> Option<usize> {
+        let mut chars = text.char_indices().peekable();
+        while let Some((i, c)) = chars.next() {
+            if std::mem::take(&mut self.escaped) {
+                continue;
+            }
+            match self.open {
+                Some('"') if c == '\\' => self.escaped = true,
+                Some('\'') if c == '\'' && chars.next_if(|&(_, n)| n == '\'').is_some() => {}
+                Some(q) if c == q => self.open = None,
+                Some(_) => {}
+                // A quote only opens a value, or an item of an inline list: not the one in "it's".
+                None if !self.inside && (c == '"' || c == '\'') => (self.open, self.inside) = (Some(c), true),
+                None if c == ' ' && text[i + 1..].starts_with('#') => return Some(i),
+                None => self.inside = !((!self.inside && c == ' ') || (self.list && (c == '[' || c == ','))),
+            }
+        }
+        None
+    }
+
+    /// Appends a line to a value, without its comment.
+    fn push(&mut self, value: &mut String, line: &str) {
+        let from = value.len();
+        if from == 0 {
+            self.list = line.starts_with('[');
+        } else {
+            value.push(' ');
+        }
+        value.push_str(line);
+        if let Some(i) = self.scan(&value[from..]) {
+            value.truncate(from + i);
         }
     }
-    quote.is_none().then_some(v)
+}
+
+/// The value without its comment. `None` while a quote stays open.
+fn uncomment(v: &str) -> Option<&str> {
+    let mut quotes = Quotes { list: v.starts_with('['), ..Quotes::default() };
+    match quotes.scan(v) {
+        Some(i) => Some(&v[..i]),
+        None => quotes.open.is_none().then_some(v),
+    }
 }
 
 fn indent(line: &str) -> usize {
@@ -335,11 +380,7 @@ pub fn excerpts(text: &str, terms: &[String]) -> Vec<String> {
         .enumerate()
         .filter_map(|(i, line)| {
             let folded = fold(line);
-            let score = terms
-                .iter()
-                .enumerate()
-                .filter(|(n, t)| !terms[..*n].contains(t) && starts_a_word(&folded, t))
-                .count();
+            let score = terms.iter().filter(|t| starts_a_word(&folded, t)).count();
             (score > 0).then_some((score, i, line))
         })
         .collect();
@@ -564,7 +605,7 @@ mod tests {
         let text = "---\nstatus: active\nsummary: Accès à la machine de sauvegarde\nalias: [coffre]\n---\n\
             # Sauvegarde\nDémarrage automatique de la machine.\nAccès remote de début.\nLe compte admin.\n\
             Mot de passe à changer après la première connexion.";
-        let find = |query: &str| excerpts(text, &crate::index::search_terms(query));
+        let find = |query: &str| excerpts(text, &crate::index::search_terms(query).unwrap());
         let found = find("mot de passe à changer");
         assert_eq!(found[0], "l.10: Mot de passe à changer après la première connexion.");
         assert_eq!(found.len(), 3);

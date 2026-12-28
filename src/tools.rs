@@ -120,7 +120,7 @@ fn line(item: &Item) -> String {
 
 fn search(app: &App, args: &Value) -> Result<String, String> {
     let query = need(args, "query")?;
-    let terms = search_terms(query);
+    let terms = search_terms(query)?;
     if terms.is_empty() {
         return Err("Give at least one keyword.".into());
     }

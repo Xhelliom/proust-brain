@@ -800,6 +800,50 @@ async fn removing_the_history_purges_a_secret() {
     assert_eq!(e3.git(&["rev-list", "--count", "--all"]).trim(), "1");
 }
 
+#[tokio::test]
+async fn over_long_queries_are_refused() {
+    let env = env();
+    let token = env.token();
+    env.create(&token, "projects/a.md", "# Alpha\nbackup of the nas\n").await.unwrap();
+    let search = async |query: String| env.tool(&token, "search", json!({ "query": query })).await;
+    let many_words: Vec<String> = (0..2000).map(|i| format!("w{i}")).collect();
+    for query in [many_words.join(" "), "nas ".repeat(200_000), "a".repeat(900_000)] {
+        let start = Instant::now();
+        let refusal = search(query).await.unwrap_err();
+        assert!(refusal.contains("Query too long") && refusal.contains("few keywords"), "{refusal}");
+        assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+    }
+    // A repeated word counts once.
+    assert!(search("nas NAS ".repeat(20)).await.unwrap().contains("projects/a.md"));
+}
+
+#[tokio::test]
+async fn large_front_matter_is_read_in_linear_time() {
+    let env = env();
+    let fill = |head: &str, line: &str| format!("---\n{head}{}---\n", line.repeat((250 * 1024 - head.len()) / line.len()));
+    let long_key = format!("{}:\n", "k".repeat(120 * 1024));
+    // Already on disk, as written before the parser was linear.
+    fs::create_dir_all(env.dir.join("notes/projects")).unwrap();
+    for (name, content) in [
+        ("plain", fill("summary: a\n", " a\n")),
+        ("quoted", fill("summary: \"a\n", " a\n")),
+        ("items", fill(&long_key, "- a\n")),
+        ("links", format!("---\n{long_key}{}---\n", (0..10_000).map(|i| format!("- [[n{i}]]\n")).collect::<String>())),
+    ] {
+        fs::write(env.dir.join(format!("notes/projects/{name}.md")), content).unwrap();
+    }
+    // The index is rebuilt from the notes at startup.
+    let start = Instant::now();
+    let app = open(&env.dir);
+    assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+    for name in ["plain", "quoted", "items", "links"] {
+        let start = Instant::now();
+        let (status, _, _) = send(private_routes(app.clone()), as_owner(&format!("/note/projects/{name}.md"))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(start.elapsed() < Duration::from_secs(3), "{name}: {:?}", start.elapsed());
+    }
+}
+
 /// A `client_id` as issued before names were cleaned: signed, with the name left as it came.
 fn old_client_id(app: &App, name: &str, redirect: &str) -> String {
     let payload = crate::util::b64(json!({ "n": name, "r": [redirect] }).to_string().as_bytes());
