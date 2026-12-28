@@ -67,13 +67,33 @@ An nginx example. `127.0.0.1:9000/verify` stands for your authentication service
 its login page. TLS settings are left out.
 
 ```nginx
+# Per client address. Registration needs no token, so it gets a much lower rate.
+limit_req_zone  $binary_remote_addr zone=brain_requests:1m rate=10r/s;
+limit_req_zone  $binary_remote_addr zone=brain_register:1m rate=5r/m;
+limit_conn_zone $binary_remote_addr zone=brain_connections:1m;
+
 server {
     listen 443 ssl;
     server_name brain.example.org;
 
+    limit_req  zone=brain_requests burst=20 nodelay;
+    limit_conn brain_connections 20;
+    limit_req_status  429;
+    limit_conn_status 429;
+
+    client_header_timeout 10s;
+    client_body_timeout   10s;
+    send_timeout          30s;
+    keepalive_timeout     30s;
+    proxy_connect_timeout 5s;
+    proxy_read_timeout    30s;
+
     # Agents: no proxy authentication, the server checks their tokens.
     location = /mcp              { proxy_pass http://127.0.0.1:8080; }
-    location = /oauth/register   { proxy_pass http://127.0.0.1:8080; }
+    location = /oauth/register {
+        limit_req zone=brain_register burst=5 nodelay;
+        proxy_pass http://127.0.0.1:8080;
+    }
     location = /oauth/authorize  { proxy_pass http://127.0.0.1:8080; }
     location = /oauth/token      { proxy_pass http://127.0.0.1:8080; }
     location /.well-known/oauth- { proxy_pass http://127.0.0.1:8080; }
@@ -95,6 +115,44 @@ server {
     }
 }
 ```
+
+The limits count by client address: behind a CDN or another proxy, set up nginx's `real_ip` module,
+or all clients share one quota.
+
+### Isolating port 8081
+
+**Only the proxy may reach port 8081.** Whoever else reaches it can send the identity header and act
+as you: read, edit and delete notes, and create tokens. Publishing it on `127.0.0.1`, as `docker run`
+does above, still lets every process of that machine in.
+
+To shut them out, run the proxy in a container too, publish no port of proust-brain, and give the two
+a network of their own. With Docker Compose:
+
+```yaml
+services:
+  proust-brain:
+    build: .
+    environment: { PUBLIC_URL: "https://brain.example.org", OWNER: my-username }
+    volumes: ["brain:/data"]
+    networks: [brain]            # no "ports"
+  proxy:
+    image: nginx:alpine
+    volumes:
+      - ./brain.conf:/etc/nginx/conf.d/default.conf:ro
+      - ./certs:/etc/nginx/certs:ro
+    ports: ["443:443"]
+    networks: [brain, default]   # "default" leads to the outside and your authentication service
+volumes:
+  brain:
+networks:
+  brain:
+    internal: true
+```
+
+`brain.conf` is the example above with its TLS settings, `proust-brain` instead of `127.0.0.1` for
+ports 8080 and 8081, and the address of your authentication service. Attach no other container to
+`brain`. The machine's administrator, and anyone who controls Docker, can still reach the port. On
+Kubernetes, use a NetworkPolicy that lets only the proxy's pods reach it.
 
 ## Connecting an agent
 
@@ -155,12 +213,44 @@ With a token, read from the `PROUST_BRAIN_TOKEN` environment variable:
 
 ## Security
 
-- **Port 8081 trusts the identity header it receives.** It must only be reachable through an
-  authentication proxy (such as Authentik) that sets this header itself and overwrites the client's
-  (see the [example](#reverse-proxy)).
-- The server has no rate limiting: add it in the proxy.
-- Secret detection is a safety net, not a guarantee. Do not store passwords here.
+- **Only the proxy may reach port 8081**, which trusts the identity header it receives. The proxy
+  (such as Authentik) sets this header itself and overwrites the client's: see the
+  [example](#reverse-proxy) and how to [isolate the port](#isolating-port-8081).
+- The server closes incomplete or idle connections within 30 seconds and caps how many are open on
+  each port. It has no rate limiting and no per-client limit: the proxy provides them, as in the
+  example. Do not expose port 8080 without it.
+- Secret detection is a safety net, not a guarantee: it looks for known formats in the content, the
+  file name and the change summary. Do not store passwords here. If one got in, see
+  [Purging a secret](#purging-a-secret).
+- Notes, their history and the index are readable by the user running the server only. Existing
+  volumes are tightened at startup.
 - Run a single instance, and back up the volume.
+
+### Purging a secret
+
+Editing or deleting a note does not remove a secret from the local Git history, which also holds file
+names and change summaries.
+
+1. **Change the secret first.** Agents may already have read it.
+2. In the web interface, remove it from the note. If it is in the file name, delete the note and
+   create it again under another name.
+3. Stop the server, remove the whole history, and start it again. This works with `docker run` and
+   with [Compose](#isolating-port-8081): `--volumes-from` picks the volume that the container really
+   uses, whatever its name. `docker ps` gives the container's name; note it before stopping it, and do
+   not remove the container.
+
+   ```sh
+   docker stop <container>
+   docker run --rm --volumes-from <container> alpine:3 rm -r /data/notes/.git
+   docker start <container>
+   ```
+
+   If `rm` reports that there is no such file, nothing was purged: check the container's name, and
+   `DATA_DIR` if you changed it.
+
+The server then starts a new history from the current notes. **All earlier versions are lost**,
+including those of deleted notes. Copies made before, such as volume backups or snapshots, still
+hold the secret: delete them too.
 
 ## Development
 

@@ -53,65 +53,99 @@ Relire la sécurité, corriger, puis publier v0.1.0 en pre-release.
 
 ### Lot — Corrections de sécurité (launched, one at a time)
 
-- **Complete the proxy example with limits and isolation** — working
+- **Complete the proxy example with limits and isolation** — done
 
   Finding F7, and the documentation part of M5. Files: README.md, DESIGN.md. Add request and connection limits and timeouts to the example, and say plainly that only the proxy may reach port 8081, with a way to isolate that network. Try the example with a real nginx on 127.0.0.1. Keep it short.
   
   The finding details are in the deliverable `revue-securite-constats.md` of the card “Revue de sécurité avant la première release”, with reproduction scripts next to it. Public repository: never copy a finding, a payload or its measurements into a commit message, a PR or the final report; code and tests may contain what they need. Everything in English, no personal data, no session link. Reproduce only on a throwaway instance on 127.0.0.1, never on the owner's local trial. Prefer the smallest change; avoid a new dependency unless it clearly saves code. Check with `nix --extra-experimental-features 'nix-command flakes' develop -c cargo test` and `cargo clippy --all-targets -- -D warnings`. Do not commit the Cargo.lock reordering.
 
-  - [ ] The example starts in nginx, and a burst of registrations is limited
-  - [ ] Both documented clients still connect through it
-  - [ ] The isolation of port 8081 is explained with an example
-  - [ ] DESIGN.md is up to date
-- **Add connection timeouts and limits on both ports** — backlog
+  - [x] The example starts in nginx, and a burst of registrations is limited
+  - [x] Both documented clients still connect through it
+  - [x] The isolation of port 8081 is explained with an example
+  - [x] DESIGN.md is up to date
+- **Add connection timeouts and limits on both ports** — done
 
   Finding M4. Files: src/main.rs, src/mcp.rs, src/tests.rs. Check the token before reading the body of /mcp. Memory use must stay low and normal clients must see no difference.
   
   The finding details are in the deliverable `revue-securite-constats.md` of the card “Revue de sécurité avant la première release”, with reproduction scripts next to it. Public repository: never copy a finding, a payload or its measurements into a commit message, a PR or the final report; code and tests may contain what they need. Everything in English, no personal data, no session link. Reproduce only on a throwaway instance on 127.0.0.1, never on the owner's local trial. Prefer the smallest change; avoid a new dependency unless it clearly saves code. Check with `nix --extra-experimental-features 'nix-command flakes' develop -c cargo test` and `cargo clippy --all-targets -- -D warnings`. Do not commit the Cargo.lock reordering.
 
-  - [ ] An incomplete request is closed within 30 seconds on both ports
-  - [ ] Open connections are capped, and a flood on the public port leaves the private port reachable
-  - [ ] /mcp refuses a request without a valid token before reading its body
-  - [ ] Claude Code or an equivalent scripted MCP client still calls the six tools
-- **Widen secret detection and protect the notes on disk** — backlog
+  - [x] An incomplete request is closed within 30 seconds on both ports
+  - [x] Open connections are capped, and a flood on the public port leaves the private port reachable
+  - [x] /mcp refuses a request without a valid token before reading its body
+  - [x] Claude Code or an equivalent scripted MCP client still calls the six tools
+- **Widen secret detection and protect the notes on disk** — done
 
   Findings M6, F5 and F6. Files: src/notes.rs, src/tools.rs, src/vault.rs, src/index.rs, src/tests.rs, README.md. Favour recognisable prefixes over guesses: ordinary technical notes that only say where a secret is stored must still be accepted. Also check the path and the commit summary. Document how to purge a secret from the local Git history.
   
   The finding details are in the deliverable `revue-securite-constats.md` of the card “Revue de sécurité avant la première release”, with reproduction scripts next to it. Public repository: never copy a finding, a payload or its measurements into a commit message, a PR or the final report; code and tests may contain what they need. Everything in English, no personal data, no session link. Reproduce only on a throwaway instance on 127.0.0.1, never on the owner's local trial. Prefer the smallest change; avoid a new dependency unless it clearly saves code. Check with `nix --extra-experimental-features 'nix-command flakes' develop -c cargo test` and `cargo clippy --all-targets -- -D warnings`. Do not commit the Cargo.lock reordering.
 
-  - [ ] Every recognisable format listed in the finding is refused in the content, the path and the summary
-  - [ ] A set of ordinary French and English sentences about passwords and tokens is still accepted, and tested
-  - [ ] Notes and index are readable by the service user only, on new and existing volumes
-  - [ ] AGENTS.override.md is protected like the other rule files
-  - [ ] The README explains the history purge
-- **Bound the cost of search and front matter parsing** — backlog
+  - [x] Every recognisable format listed in the finding is refused in the content, the path and the summary
+  - [x] A set of ordinary French and English sentences about passwords and tokens is still accepted, and tested
+  - [x] Notes and index are readable by the service user only, on new and existing volumes
+  - [x] AGENTS.override.md is protected like the other rule files
+  - [x] The README explains the history purge
+- **Bound the cost of search and front matter parsing** — done
 
   Findings M2 and M3. Files: src/notes.rs, src/tools.rs, src/index.rs, src/web.rs, src/tests.rs. Notes already on disk must stay readable, and must not block the start.
   
   The finding details are in the deliverable `revue-securite-constats.md` of the card “Revue de sécurité avant la première release”, with reproduction scripts next to it. Public repository: never copy a finding, a payload or its measurements into a commit message, a PR or the final report; code and tests may contain what they need. Everything in English, no personal data, no session link. Reproduce only on a throwaway instance on 127.0.0.1, never on the owner's local trial. Prefer the smallest change; avoid a new dependency unless it clearly saves code. Check with `nix --extra-experimental-features 'nix-command flakes' develop -c cargo test` and `cargo clippy --all-targets -- -D warnings`. Do not commit the Cargo.lock reordering.
 
-  - [ ] The reproduction scripts for both findings finish in under one second per request, startup included
-  - [ ] An over-long query gets a clear message the agent can act on
-  - [ ] Existing front matter tests stay green; one test per finding
-- **Harden the OAuth consent page and client registration** — backlog
+  - [x] The reproduction scripts for both findings finish in under one second per request, startup included
+  - [x] An over-long query gets a clear message the agent can act on
+  - [x] Existing front matter tests stay green; one test per finding
+- **Harden the OAuth consent page and client registration** — done
 
   Findings M1, F1 and F2. Files: src/pages.rs, src/oauth.rs, src/util.rs, src/vault.rs, src/tests.rs. No allow-list of client domains: any https client must still be able to register.
   
   The finding details are in the deliverable `revue-securite-constats.md` of the card “Revue de sécurité avant la première release”, with reproduction scripts next to it. Public repository: never copy a finding, a payload or its measurements into a commit message, a PR or the final report; code and tests may contain what they need. Everything in English, no personal data, no session link. Reproduce only on a throwaway instance on 127.0.0.1, never on the owner's local trial. Prefer the smallest change; avoid a new dependency unless it clearly saves code. Check with `nix --extra-experimental-features 'nix-command flakes' develop -c cargo test` and `cargo clippy --all-targets -- -D warnings`. Do not commit the Cargo.lock reordering.
 
-  - [ ] The full destination stays readable on a 360 px wide screen, whatever its length, and a loopback destination is described as this computer
-  - [ ] Client and token names are cleaned before they are stored, shown or used in a commit author
-  - [ ] /oauth/authorize never sends the browser to another site before the owner has decided
-  - [ ] Existing OAuth clients still connect; one test per finding
-- **Refresh image packages and tighten the release workflow** — backlog
+  - [x] The full destination stays readable on a 360 px wide screen, whatever its length, and a loopback destination is described as this computer
+  - [x] Client and token names are cleaned before they are stored, shown or used in a commit author
+  - [x] /oauth/authorize never sends the browser to another site before the owner has decided
+  - [x] Existing OAuth clients still connect; one test per finding
+- **Refresh image packages and tighten the release workflow** — done
 
   Findings F3 and F4. Dockerfile: install current Alpine package fixes when the image is built. .github/workflows/release.yml: publish only a tag whose commit is on main, move `latest` only for the highest stable version, and give `packages: write` to the job rather than the workflow. The owner wants few CI minutes and a simple setup: no image signing, SBOM, scheduled job or base image digest to maintain.
   
   The finding details are in the deliverable `revue-securite-constats.md` of the card “Revue de sécurité avant la première release”, with reproduction scripts next to it. Public repository: never copy a finding, a payload or its measurements into a commit message, a PR or the final report; code and tests may contain what they need. Everything in English, no personal data, no session link. Reproduce only on a throwaway instance on 127.0.0.1, never on the owner's local trial. Prefer the smallest change; avoid a new dependency unless it clearly saves code. Check with `nix --extra-experimental-features 'nix-command flakes' develop -c cargo test` and `cargo clippy --all-targets -- -D warnings`. Do not commit the Cargo.lock reordering.
 
-  - [ ] The image builds and starts on an empty volume, and a scan shows no high or medium vulnerability with an available fix
-  - [ ] A tag outside main is refused, and an older or pre-release version does not move `latest`; the shell logic was tried locally
-  - [ ] The workflow still runs only when a release is published
+  - [x] The image builds and starts on an empty volume, and a scan shows no high or medium vulnerability with an available fix
+  - [x] A tag outside main is refused, and an older or pre-release version does not move `latest`; the shell logic was tried locally
+  - [x] The workflow still runs only when a release is published
+
+### Lot — Vérification avant release (planned, 2 at a time)
+
+- **Rejouer l'essai OpenCode sur les fiches inventées** — backlog
+
+  But : savoir si un modèle autre que Claude comprend les six outils. Le premier essai s'est arrêté sur le quota gratuit, avant tout appel d'outil.
+  
+  - Reprends le livrable `opencode-vrai-modele.md` et le matériel `essai-opencode-materiel.tar.gz` de la carte « Essayer OpenCode avec un vrai modèle, sur des fiches inventées ».
+  - Utilise une version récente d'OpenCode posée dans un dossier temporaire, sans modifier celle de la machine, dans une configuration isolée, avec la mémoire pour seul outil.
+  - Commence par un appel court pour vérifier le quota. S'il est épuisé, arrête-toi tout de suite et note l'heure annoncée de reprise. Un seul modèle gratuit, autre que Claude ; ne change pas de modèle ou de compte pour contourner un quota. Aucun compte, aucune clé, aucun paiement.
+  - Fais passer les 12 questions et les deux écritures à OpenCode, puis à Claude Code sur les mêmes fiches.
+  - Seules les fiches inventées partent chez un tiers.
+  
+  Aucun commit ni PR, aucun fichier laissé dans le dossier de travail : la conclusion va dans un livrable. Ne crée pas de carte, propose-les dans le livrable. Dépôt public : le bilan et les commentaires restent génériques, sans détail de faille, machine, domaine ni jeton. Instance jetable sur 127.0.0.1 seulement, supprimée à la fin ; ne touche pas à l'essai local de l'opérateur.
+
+  - [ ] Le tableau des 12 questions est rempli pour les deux clients, ou l'arrêt sur quota est expliqué
+  - [ ] Les outils mal employés et les descriptions mal comprises sont notés
+  - [ ] L'instance et la configuration sont supprimées
+- **Vérifier les corrections de sécurité avec un œil neuf** — backlog
+
+  But : dire si la première release peut partir. À faire par un agent qui n'a écrit ni le code ni les corrections, sur la branche principale à jour, une fois le lot « Corrections de sécurité » fusionné.
+  
+  - Reprends le livrable `revue-securite-constats.md` et les scripts de la carte « Revue de sécurité avant la première release ». Rejoue chaque constat et donne son état : corrigé, partiel, ouvert, écarté volontairement.
+  - Relis le diff des corrections et cherche ce qu'elles ont pu casser ou ouvrir : clients existants, fiches déjà écrites, démarrage sur un ancien volume (une copie inventée, jamais les vraies fiches), limites trop basses pour un usage normal.
+  - Lance les tests et clippy, construis l'image et démarre-la sur un volume vide, puis vérifie /healthz et les six outils.
+  - Mesure la mémoire au repos et avec 5 000 fiches : la cible est de rester autour de 10 Mo.
+  - Relis la logique du workflow de release sans rien publier.
+  
+  Aucun commit ni PR, aucun fichier laissé dans le dossier de travail : la conclusion va dans un livrable. Ne crée pas de carte, propose-les dans le livrable. Dépôt public : le bilan et les commentaires restent génériques, sans détail de faille, machine, domaine ni jeton. Instance jetable sur 127.0.0.1 seulement, supprimée à la fin ; ne touche pas à l'essai local de l'opérateur.
+
+  - [ ] Un tableau donne l'état de chaque constat, avec la preuve
+  - [ ] Les régressions trouvées sont listées, ou leur absence est dite
+  - [ ] Les tests, clippy, l'image et les six outils sont vérifiés sur la branche principale
+  - [ ] La conclusion dit si la release peut partir et ce qui reste avant la mise en ligne
 
 ### Not in a lot
 

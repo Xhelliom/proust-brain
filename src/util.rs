@@ -56,6 +56,27 @@ pub fn one_line(text: &str, max: usize) -> String {
     clean.trim().chars().take(max).collect()
 }
 
+/// An agent's name as stored, shown and put in a commit author: one line, at most 60 characters,
+/// without `<` `>` (they delimit the author's address) or invisible and direction characters.
+/// Empty when nothing readable is left.
+pub fn clean_name(text: &str) -> String {
+    let visible: String = text
+        .chars()
+        .filter(|c| !matches!(c, '<' | '>') && !invisible(*c))
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    visible.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(60).collect::<String>().trim_end().to_string()
+}
+
+/// Unicode format characters (category Cf), and the blank letters that render as nothing.
+fn invisible(c: char) -> bool {
+    matches!(u32::from(c),
+        0xAD | 0x34F | 0x600..=0x605 | 0x61C | 0x6DD | 0x70F | 0x890..=0x891 | 0x8E2 | 0x115F..=0x1160 | 0x17B4..=0x17B5
+        | 0x180B..=0x180F | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x206F | 0x2800 | 0x3164 | 0xFE00..=0xFE0F
+        | 0xFEFF | 0xFFA0 | 0xFFF9..=0xFFFB | 0x110BD | 0x110CD | 0x13430..=0x1343F | 0x1BCA0..=0x1BCA3
+        | 0x1D173..=0x1D17A | 0xE0000..=0xE0FFF)
+}
+
 /// UTC `YYYY-MM-DD` date of a Unix timestamp ("civil from days" algorithm).
 pub fn date(ts: u64) -> String {
     let z = (ts / 86_400) as i64 + 719_468;

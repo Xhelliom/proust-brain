@@ -1,9 +1,10 @@
 //! Integration tests: both real routers, a temporary volume, the real `git`.
-use crate::{App, private_routes, public_routes, store, util::{now, random_secret, sha256_b64}, vault};
+use crate::{App, private_routes, public_routes, serve, store, util::{now, random_secret, sha256_b64}, vault};
 use axum::{Router, body::Body, http::{Request, Response, StatusCode, header}};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
-use std::{fs, path::{Path, PathBuf}, process::Command, sync::Arc, time::{Duration, Instant}};
+use std::{fs, net::SocketAddr, path::{Path, PathBuf}, os::unix::fs::PermissionsExt, process::Command, sync::Arc, time::{Duration, Instant}};
+use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, net::{TcpListener, TcpStream}};
 use tower::ServiceExt;
 
 struct Env {
@@ -535,4 +536,407 @@ async fn unknown_parameters_are_refused() {
     assert_eq!(refusal, "Unknown parameter: dossier. Accepted: folder, stack, status, type.");
     assert!(e.tool(&t, "read", json!({ "path": "projects/b.md" })).await.is_err(), "a refused write changes nothing");
     assert!(e.tool(&t, "read", json!({ "path": "projects/a.md" })).await.unwrap().contains("# A"), "a refused edit changes nothing");
+}
+
+/// Serves a router on a free loopback port, with a given connection cap.
+async fn listen(router: Router, connections: usize) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(serve(listener, router, connections, std::future::pending()));
+    addr
+}
+
+async fn open_with(addr: SocketAddr, sent: &str) -> TcpStream {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    stream.write_all(sent.as_bytes()).await.unwrap();
+    stream
+}
+
+/// Everything the server sends until it closes the connection, or `None` if it is still open after `limit`.
+async fn until_closed(stream: &mut TcpStream, limit: Duration) -> Option<String> {
+    let mut received = Vec::new();
+    let read = tokio::time::timeout(limit, stream.read_to_end(&mut received)).await.ok()?;
+    // A reset also closes the connection.
+    let _ = read;
+    Some(String::from_utf8_lossy(&received).into_owned())
+}
+
+fn head(path: &str, extra: &str, length: usize) -> String {
+    format!("POST {path} HTTP/1.1\r\nhost: c\r\nconnection: close\r\n{extra}content-length: {length}\r\n\r\n")
+}
+
+#[tokio::test(start_paused = true)]
+async fn incomplete_requests_are_closed_within_30_seconds() {
+    let env = env();
+    let public = listen(public_routes(env.app.clone()), 16).await;
+    let private = listen(private_routes(env.app.clone()), 16).await;
+    let bearer = format!("authorization: Bearer {}\r\n", env.token());
+    let form = format!("content-type: {FORM}\r\nx-authentik-username: moi\r\n");
+    let cases = [
+        (public, String::new()),
+        (public, "POST /mcp HTTP/1.1\r\nhost: c\r\n".into()),
+        (public, head("/mcp", &bearer, 100) + "{"),
+        (public, head("/oauth/register", "content-type: application/json\r\n", 100) + "{"),
+        (public, head("/oauth/token", &form, 100) + "a"),
+        (public, "GET /healthz HTTP/1.1\r\nhost: c\r\n\r\n".into()),
+        (private, String::new()),
+        (private, "GET / HTTP/1.1\r\n".into()),
+        (private, head("/edit", &form, 100) + "a"),
+    ];
+    for (addr, sent) in cases {
+        let mut stream = open_with(addr, &sent).await;
+        assert!(until_closed(&mut stream, Duration::from_secs(30)).await.is_some(), "still open: {sent:?}");
+    }
+}
+
+#[tokio::test]
+async fn mcp_checks_the_token_before_reading_the_body() {
+    let env = env();
+    let public = listen(public_routes(env.app.clone()), 4).await;
+    for authorization in ["", "authorization: Bearer proust_unknown\r\n"] {
+        let mut stream = open_with(public, &head("/mcp", authorization, 1000)).await;
+        let answer = until_closed(&mut stream, Duration::from_secs(5)).await.expect("waited for the body");
+        assert!(answer.starts_with("HTTP/1.1 401"), "{answer}");
+    }
+}
+
+#[tokio::test]
+async fn open_connections_are_capped_per_port() {
+    let env = env();
+    let public = listen(public_routes(env.app.clone()), 2).await;
+    let private = listen(private_routes(env.app.clone()), 2).await;
+    let get = "GET /healthz HTTP/1.1\r\nhost: c\r\nconnection: close\r\n\r\n";
+    let held = [open_with(public, "").await, open_with(public, "").await];
+    let mut extra = open_with(public, get).await;
+    assert!(until_closed(&mut extra, Duration::from_millis(500)).await.is_none(), "served above the cap");
+
+    let owner = "GET / HTTP/1.1\r\nhost: c\r\nconnection: close\r\nx-authentik-username: moi\r\n\r\n";
+    let mut stream = open_with(private, owner).await;
+    let answer = until_closed(&mut stream, Duration::from_secs(5)).await.expect("private port unreachable");
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+
+    drop(held);
+    assert!(until_closed(&mut extra, Duration::from_secs(5)).await.is_some_and(|a| a.ends_with("ok")));
+}
+
+/// One request on a kept-alive connection; returns the status line and the body.
+async fn exchange(stream: &mut BufReader<TcpStream>, request: String) -> (String, String) {
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let (mut status, mut length) = (String::new(), 0);
+    stream.read_line(&mut status).await.unwrap();
+    loop {
+        let mut line = String::new();
+        stream.read_line(&mut line).await.unwrap();
+        if let Some(value) = line.strip_prefix("content-length: ") {
+            length = value.trim().parse().unwrap();
+        }
+        if line == "\r\n" {
+            break;
+        }
+    }
+    let mut body = vec![0; length];
+    stream.read_exact(&mut body).await.unwrap();
+    (status, String::from_utf8(body).unwrap())
+}
+
+#[tokio::test]
+async fn a_client_calls_the_six_tools_over_one_connection() {
+    let env = env();
+    let token = env.token();
+    let addr = listen(public_routes(env.app.clone()), 4).await;
+    let mut stream = BufReader::new(TcpStream::connect(addr).await.unwrap());
+    let large = "x".repeat(200 * 1024);
+    let calls = [
+        ("write", json!({ "path": "projects/a.md", "content": "---\nsummary: a\n---\nalpha\n", "summary": "test" })),
+        ("edit", json!({ "path": "projects/a.md", "old_text": "alpha", "new_text": "beta", "summary": "test" })),
+        ("read", json!({ "path": "projects/a.md" })),
+        ("search", json!({ "query": "beta" })),
+        ("list", json!({})),
+        ("related", json!({ "path": "projects/a.md", "padding": large })),
+    ];
+    for (name, args) in calls {
+        let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": name, "arguments": args } }).to_string();
+        let request = format!("POST /mcp HTTP/1.1\r\nhost: c\r\nauthorization: Bearer {token}\r\ncontent-length: {}\r\n\r\n{call}", call.len());
+        let (status, body) = exchange(&mut stream, request).await;
+        assert!(status.starts_with("HTTP/1.1 200"), "{name}: {status}");
+        // `related` is sent with an argument it does not know, to carry a large body.
+        assert!(name == "related" || body.contains("\"isError\":false"), "{name}: {body}");
+    }
+}
+
+/// One sample per recognisable format, built at runtime so that no scanner takes them for real.
+fn secret_samples() -> Vec<String> {
+    vec![
+        format!("token proust_{}x", "Ab1".repeat(14)),
+        format!("Authorization: Bearer {}", "a1B2c3D4".repeat(5)),
+        format!("AWS_SECRET_ACCESS_KEY={}", ["wJalrXUtnFEMI", "K7MDENG", "bPxRfiCYEXAMPLEKEY"].join("/")),
+        format!("password: {}", ["Ab3", "xY9kLm2Qp"].join("/")),
+        "password: CorrectHorseBattery".into(),
+        "SECRET_KEY=a8f3kd9s0dkf3j4h".into(),
+        format!("AIza{}", "Sy1a2B3c4".repeat(4)),
+        format!("sk_live_{}", "4eC39HqLyjWZ".repeat(2)),
+        format!("npm_{}", "a1B2".repeat(9)),
+        format!("123456789:AAH{}", "a1B2".repeat(8)),
+        "le mot de passe est Azerty1234".into(),
+        "the password is Azerty1234".into(),
+        "password Azerty1234".into(),
+        "password-Azerty1234".into(),
+    ]
+}
+
+/// Ordinary notes: they talk about secrets, or say where one is stored.
+const ORDINARY: &[&str] = &[
+    "The password is stored in Vaultwarden, under homelab.",
+    "Le mot de passe est dans le gestionnaire de mots de passe.",
+    "Le mot de passe est rangé dans Vaultwarden (dossier Homelab).",
+    "Mot de passe : voir KeePassXC",
+    "password: KeePassXC",
+    "Password: managed by Bitwarden",
+    "password: Vaultwarden/Homelab/NAS",
+    "token: secret/homelab/app1",
+    "api_key: op://homelab/nas/api-key",
+    "SECRET_KEY_FILE=/run/secrets/django_key",
+    "SECRET_KEY=/run/secrets/key1",
+    "AWS_SECRET_ACCESS_KEY is read from ~/.aws/credentials",
+    "password: ${DB_PASSWORD1}",
+    "Authorization: Bearer $PROUST_BRAIN_TOKEN",
+    "\"Authorization\": \"Bearer {env:PROUST_BRAIN_TOKEN}\"",
+    "Send the header Authorization: Bearer <token>.",
+    "Bearer authentication is required.",
+    "Set PROUST_BRAIN_TOKEN in the shell profile.",
+    "The token expires after 3600 seconds.",
+    "Les jetons et mots de passe sont renouvelés chaque année.",
+    "Password authentication is disabled on the NAS; use SSH keys.",
+    "The password policy requires 12 characters.",
+    "PasswordAuthentication no",
+    "Le token GitHub est dans le trousseau du portable.",
+    "npm_config_cache=/var/cache/npm",
+    "token: GoogleSecretManager",
+];
+
+#[tokio::test]
+async fn secrets_are_refused_in_content_path_and_summary() {
+    let e = env();
+    let t = e.token();
+    for (i, secret) in secret_samples().iter().enumerate() {
+        let content = e.create(&t, &format!("projects/c{i}.md"), &format!("{secret}\n")).await;
+        assert!(content.is_err_and(|m| m.contains("secret")), "content: {secret}");
+        let summary = e.tool(&t, "write", json!({ "path": format!("projects/s{i}.md"), "content": "x\n", "summary": secret })).await;
+        assert!(summary.is_err_and(|m| m.contains("secret")), "summary: {secret}");
+        assert!(e.create(&t, &format!("projects/{secret}.md"), "x\n").await.is_err(), "path: {secret}");
+    }
+    let folder = e.create(&t, "password Azerty1234/note.md", "x\n").await;
+    assert!(folder.is_err_and(|m| m.contains("secret")), "folder name");
+    // The commit message turns line breaks and tabs into spaces: what is committed is checked.
+    for gap in ["\n", "\t", "\r\n"] {
+        for summary in [format!("password:{gap}Azerty1234"), format!("password{gap}Azerty1234"), format!("Bearer{gap}{}", "a1B2c3D4".repeat(5))] {
+            let done = e.tool(&t, "write", json!({ "path": "projects/gap.md", "content": "x\n", "summary": summary })).await;
+            assert!(done.is_err_and(|m| m.contains("secret")), "summary: {summary:?}");
+        }
+    }
+    let long = format!("{} password Azerty1234", "a".repeat(190));
+    assert!(e.tool(&t, "write", json!({ "path": "projects/long.md", "content": "x\n", "summary": long })).await.is_err(), "truncated summary");
+    assert_eq!(e.git(&["rev-list", "--count", "HEAD"]).trim(), "1", "only the seed commit");
+}
+
+#[tokio::test]
+async fn ordinary_sentences_about_secrets_are_accepted() {
+    let e = env();
+    let t = e.token();
+    for (i, sentence) in ORDINARY.iter().enumerate() {
+        let done = e.tool(&t, "write", json!({ "path": format!("projects/o{i}.md"), "content": format!("{sentence}\n"), "summary": sentence })).await;
+        assert!(done.is_ok(), "{sentence}: {done:?}");
+    }
+    for path in ["projects/password rotation.md", "projects/reset-password-procedure.md", "homelab/token-ring.md"] {
+        e.create(&t, path, "x\n").await.unwrap();
+    }
+}
+
+/// Every file and folder of the notes, and the index, without any right for group or others.
+fn assert_private(data: &Path) {
+    let mut left = vec![data.join("notes"), data.join("index.db")];
+    while let Some(path) = left.pop() {
+        let meta = fs::symlink_metadata(&path).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o077, 0, "{}", path.display());
+        if meta.is_dir() {
+            left.extend(fs::read_dir(&path).unwrap().map(|f| f.unwrap().path()));
+        }
+    }
+}
+
+fn open_up(path: &Path) {
+    let dir = path.is_dir();
+    fs::set_permissions(path, fs::Permissions::from_mode(if dir { 0o755 } else { 0o644 })).unwrap();
+    if dir {
+        fs::read_dir(path).unwrap().for_each(|f| open_up(&f.unwrap().path()));
+    }
+}
+
+#[tokio::test]
+async fn notes_and_index_are_private_on_new_and_existing_volumes() {
+    let e = env();
+    let t = e.token();
+    e.create(&t, "projects/sub/a.md", "# A\n").await.unwrap();
+    assert_private(&e.dir);
+    open_up(&e.dir.join("notes"));
+    open_up(&e.dir.join("index.db"));
+    let again = Env { app: open(&e.dir), dir: e.dir.clone() };
+    assert_private(&again.dir);
+}
+
+#[tokio::test]
+async fn removing_the_history_purges_a_secret() {
+    let e = env();
+    let t = e.token();
+    fs::write(e.dir.join("notes/leak.md"), "hunter-two-was-here\n").unwrap();
+    let e2 = Env { app: open(&e.dir), dir: e.dir.clone() };
+    let version = crate::util::content_version("hunter-two-was-here\n");
+    e2.tool(&t, "write", json!({ "path": "leak.md", "content": "clean\n", "version": version, "summary": "fix" })).await.unwrap();
+    assert!(e2.git(&["log", "-p"]).contains("hunter-two"));
+    // The procedure of the README.
+    fs::remove_dir_all(e2.dir.join("notes/.git")).unwrap();
+    let e3 = Env { app: open(&e.dir), dir: e.dir.clone() };
+    assert!(!e3.git(&["log", "-p", "--all"]).contains("hunter-two"));
+    assert_eq!(e3.git(&["rev-list", "--count", "--all"]).trim(), "1");
+}
+
+#[tokio::test]
+async fn over_long_queries_are_refused() {
+    let env = env();
+    let token = env.token();
+    env.create(&token, "projects/a.md", "# Alpha\nbackup of the nas\n").await.unwrap();
+    let search = async |query: String| env.tool(&token, "search", json!({ "query": query })).await;
+    let many_words: Vec<String> = (0..2000).map(|i| format!("w{i}")).collect();
+    for query in [many_words.join(" "), "nas ".repeat(200_000), "a".repeat(900_000)] {
+        let start = Instant::now();
+        let refusal = search(query).await.unwrap_err();
+        assert!(refusal.contains("Query too long") && refusal.contains("few keywords"), "{refusal}");
+        assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
+    }
+    // A repeated word counts once.
+    assert!(search("nas NAS ".repeat(20)).await.unwrap().contains("projects/a.md"));
+}
+
+#[tokio::test]
+async fn large_front_matter_is_read_in_linear_time() {
+    let env = env();
+    let fill = |head: &str, line: &str| format!("---\n{head}{}---\n", line.repeat((250 * 1024 - head.len()) / line.len()));
+    let long_key = format!("{}:\n", "k".repeat(120 * 1024));
+    // Already on disk, as written before the parser was linear.
+    fs::create_dir_all(env.dir.join("notes/projects")).unwrap();
+    for (name, content) in [
+        ("plain", fill("summary: a\n", " a\n")),
+        ("quoted", fill("summary: \"a\n", " a\n")),
+        ("items", fill(&long_key, "- a\n")),
+        ("links", format!("---\n{long_key}{}---\n", (0..10_000).map(|i| format!("- [[n{i}]]\n")).collect::<String>())),
+    ] {
+        fs::write(env.dir.join(format!("notes/projects/{name}.md")), content).unwrap();
+    }
+    // The index is rebuilt from the notes at startup.
+    let start = Instant::now();
+    let app = open(&env.dir);
+    assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+    for name in ["plain", "quoted", "items", "links"] {
+        let start = Instant::now();
+        let (status, _, _) = send(private_routes(app.clone()), as_owner(&format!("/note/projects/{name}.md"))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(start.elapsed() < Duration::from_secs(3), "{name}: {:?}", start.elapsed());
+    }
+}
+
+/// A `client_id` as issued before names were cleaned: signed, with the name left as it came.
+fn old_client_id(app: &App, name: &str, redirect: &str) -> String {
+    let payload = crate::util::b64(json!({ "n": name, "r": [redirect] }).to_string().as_bytes());
+    format!("{payload}.{}", crate::util::sign(&app.store.key, "client", &payload))
+}
+
+fn authorization_query(client: &str) -> String {
+    form(&[("response_type", "code"), ("client_id", client), ("code_challenge", &sha256_b64(VERIFIER)), ("code_challenge_method", "S256")])
+}
+
+async fn register(app: &Arc<App>, name: &str, redirect: &str) -> Value {
+    let meta = json!({ "client_name": name, "redirect_uris": [redirect] }).to_string();
+    let (status, _, text) = send(public_routes(app.clone()), post("/oauth/register", "application/json", meta)).await;
+    assert_eq!(status, StatusCode::CREATED, "{redirect}");
+    serde_json::from_str(&text).unwrap()
+}
+
+#[tokio::test]
+async fn consent_shows_the_whole_destination() {
+    let e = env();
+    let consent = async |redirect: &str| {
+        let client = register(&e.app, "Claude", redirect).await["client_id"].as_str().unwrap().to_string();
+        let path = format!("/oauth/consent?{}", authorization_query(&client));
+        let (status, _, page) = send(private_routes(e.app.clone()), as_owner(&path)).await;
+        assert_eq!(status, StatusCode::OK, "{redirect}");
+        page
+    };
+    let long = format!("{}.{}.example", "a".repeat(60), "b".repeat(60));
+    let page = consent(&format!("https://{long}/cb")).await;
+    assert!(page.contains(&format!("<strong>{long}</strong>")), "{page}");
+    assert!(page.contains(".box,li{overflow-wrap:anywhere}"), "a long address must wrap: {page}");
+    assert!(!page.contains("This computer"), "{page}");
+    for local in ["http://localhost:5000/cb", "http://127.0.0.1/cb", "http://[::1]:80/cb", "https://localhost./cb", "https://127.0.0.2/cb"] {
+        assert!(consent(local).await.contains("<strong>This computer</strong>"), "{local}");
+    }
+    assert!(!consent("https://localhost.example/cb").await.contains("This computer"));
+}
+
+#[tokio::test]
+async fn agent_names_are_cleaned() {
+    let e = env();
+    let dirty = "Bob\u{202e}\u{200b}\u{2028}<b@x.example>\u{e0041}\n";
+    let clean = "Bob b@x.example";
+    let registered = register(&e.app, dirty, "https://claude.example/cb").await;
+    assert_eq!(registered["client_name"], clean);
+    assert_eq!(register(&e.app, "\u{200b}<>", "https://claude.example/cb").await["client_name"], "Agent");
+
+    // A client registered before still connects, under its cleaned name.
+    let client = old_client_id(&e.app, dirty, "https://claude.example/cb");
+    let query = authorization_query(&client);
+    let (status, _, page) = send(private_routes(e.app.clone()), as_owner(&format!("/oauth/consent?{query}"))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains(&format!("value=\"{clean}\"")), "{page}");
+
+    // Typed by the owner, at consent and for a manual token.
+    let csrf = crate::pages::csrf(&e.app);
+    let body = form(&[("q", &query), ("csrf", &csrf), ("name", dirty), ("rights", "write"), ("choice", "yes")]);
+    let (status, r, _) = send(private_routes(e.app.clone()), post("/oauth/consent", FORM, body)).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let back = url::Url::parse(r.headers()[header::LOCATION].to_str().unwrap()).unwrap();
+    let code = back.query_pairs().find(|(k, _)| k == "code").unwrap().1.into_owned();
+    let (status, t) = e.token_call(&[("grant_type", "authorization_code"), ("client_id", &client), ("code", &code), ("code_verifier", VERIFIER)]).await;
+    assert_eq!(status, StatusCode::OK);
+    e.create(t["access_token"].as_str().unwrap(), "a.md", "# A").await.unwrap();
+    assert_eq!(e.git(&["log", "-1", "--format=%an|%ae"]), format!("{clean} (agent)|agent@proust-brain.invalid\n"));
+    let body = form(&[("csrf", &csrf), ("name", dirty), ("rights", "read")]);
+    assert_eq!(send(private_routes(e.app.clone()), post("/agents/token", FORM, body)).await.0, StatusCode::OK);
+    assert_eq!(e.app.store.list().iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), [clean, clean]);
+
+    // A connection saved before is cleaned when it is loaded.
+    e.app.store.create_manual(dirty.into(), true).unwrap();
+    let reopened = open(&e.dir);
+    assert!(reopened.store.list().iter().all(|c| c.name == clean));
+}
+
+#[tokio::test]
+async fn nothing_leaves_the_site_before_the_owner_decides() {
+    let e = env();
+    let client = register(&e.app, "Claude", "https://claude.example/cb").await["client_id"].as_str().unwrap().to_string();
+    let good = authorization_query(&client);
+    let bad = [
+        form(&[("client_id", &client), ("response_type", "nope")]),
+        form(&[("client_id", &client), ("response_type", "code")]),
+        format!("{good}&resource=https%3A%2F%2Felsewhere.example"),
+    ];
+    for query in bad {
+        for (router, path) in [(public_routes(e.app.clone()), "authorize"), (private_routes(e.app.clone()), "consent")] {
+            let (status, r, _) = send(router, as_owner(&format!("/oauth/{path}?{query}"))).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{path} {query}");
+            assert!(!r.headers().contains_key(header::LOCATION), "{path} {query}");
+        }
+    }
+    let (status, r, _) = send(public_routes(e.app.clone()), as_owner(&format!("/oauth/authorize?{good}"))).await;
+    assert_eq!(status, StatusCode::FOUND);
+    assert!(r.headers()[header::LOCATION].to_str().unwrap().starts_with("https://c.example/oauth/consent?"));
 }

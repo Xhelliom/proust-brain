@@ -8,7 +8,8 @@ COPY seed seed
 RUN cargo test --release --locked && cargo build --release --locked
 
 FROM alpine:3
-RUN apk add --no-cache git
+# Fixes published after the base image was built are not in it yet.
+RUN apk upgrade --no-cache && apk add --no-cache git
 COPY --from=build /src/target/release/proust-brain /usr/local/bin/
 RUN install -d -o 10001 -g 10001 /data
 USER 10001:10001
