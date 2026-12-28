@@ -799,3 +799,100 @@ async fn removing_the_history_purges_a_secret() {
     assert!(!e3.git(&["log", "-p", "--all"]).contains("hunter-two"));
     assert_eq!(e3.git(&["rev-list", "--count", "--all"]).trim(), "1");
 }
+
+/// A `client_id` as issued before names were cleaned: signed, with the name left as it came.
+fn old_client_id(app: &App, name: &str, redirect: &str) -> String {
+    let payload = crate::util::b64(json!({ "n": name, "r": [redirect] }).to_string().as_bytes());
+    format!("{payload}.{}", crate::util::sign(&app.store.key, "client", &payload))
+}
+
+fn authorization_query(client: &str) -> String {
+    form(&[("response_type", "code"), ("client_id", client), ("code_challenge", &sha256_b64(VERIFIER)), ("code_challenge_method", "S256")])
+}
+
+async fn register(app: &Arc<App>, name: &str, redirect: &str) -> Value {
+    let meta = json!({ "client_name": name, "redirect_uris": [redirect] }).to_string();
+    let (status, _, text) = send(public_routes(app.clone()), post("/oauth/register", "application/json", meta)).await;
+    assert_eq!(status, StatusCode::CREATED, "{redirect}");
+    serde_json::from_str(&text).unwrap()
+}
+
+#[tokio::test]
+async fn consent_shows_the_whole_destination() {
+    let e = env();
+    let consent = async |redirect: &str| {
+        let client = register(&e.app, "Claude", redirect).await["client_id"].as_str().unwrap().to_string();
+        let path = format!("/oauth/consent?{}", authorization_query(&client));
+        let (status, _, page) = send(private_routes(e.app.clone()), as_owner(&path)).await;
+        assert_eq!(status, StatusCode::OK, "{redirect}");
+        page
+    };
+    let long = format!("{}.{}.example", "a".repeat(60), "b".repeat(60));
+    let page = consent(&format!("https://{long}/cb")).await;
+    assert!(page.contains(&format!("<strong>{long}</strong>")), "{page}");
+    assert!(page.contains(".box,li{overflow-wrap:anywhere}"), "a long address must wrap: {page}");
+    assert!(!page.contains("This computer"), "{page}");
+    for local in ["http://localhost:5000/cb", "http://127.0.0.1/cb", "http://[::1]:80/cb", "https://localhost./cb", "https://127.0.0.2/cb"] {
+        assert!(consent(local).await.contains("<strong>This computer</strong>"), "{local}");
+    }
+    assert!(!consent("https://localhost.example/cb").await.contains("This computer"));
+}
+
+#[tokio::test]
+async fn agent_names_are_cleaned() {
+    let e = env();
+    let dirty = "Bob\u{202e}\u{200b}\u{2028}<b@x.example>\u{e0041}\n";
+    let clean = "Bob b@x.example";
+    let registered = register(&e.app, dirty, "https://claude.example/cb").await;
+    assert_eq!(registered["client_name"], clean);
+    assert_eq!(register(&e.app, "\u{200b}<>", "https://claude.example/cb").await["client_name"], "Agent");
+
+    // A client registered before still connects, under its cleaned name.
+    let client = old_client_id(&e.app, dirty, "https://claude.example/cb");
+    let query = authorization_query(&client);
+    let (status, _, page) = send(private_routes(e.app.clone()), as_owner(&format!("/oauth/consent?{query}"))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains(&format!("value=\"{clean}\"")), "{page}");
+
+    // Typed by the owner, at consent and for a manual token.
+    let csrf = crate::pages::csrf(&e.app);
+    let body = form(&[("q", &query), ("csrf", &csrf), ("name", dirty), ("rights", "write"), ("choice", "yes")]);
+    let (status, r, _) = send(private_routes(e.app.clone()), post("/oauth/consent", FORM, body)).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let back = url::Url::parse(r.headers()[header::LOCATION].to_str().unwrap()).unwrap();
+    let code = back.query_pairs().find(|(k, _)| k == "code").unwrap().1.into_owned();
+    let (status, t) = e.token_call(&[("grant_type", "authorization_code"), ("client_id", &client), ("code", &code), ("code_verifier", VERIFIER)]).await;
+    assert_eq!(status, StatusCode::OK);
+    e.create(t["access_token"].as_str().unwrap(), "a.md", "# A").await.unwrap();
+    assert_eq!(e.git(&["log", "-1", "--format=%an|%ae"]), format!("{clean} (agent)|agent@proust-brain.invalid\n"));
+    let body = form(&[("csrf", &csrf), ("name", dirty), ("rights", "read")]);
+    assert_eq!(send(private_routes(e.app.clone()), post("/agents/token", FORM, body)).await.0, StatusCode::OK);
+    assert_eq!(e.app.store.list().iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), [clean, clean]);
+
+    // A connection saved before is cleaned when it is loaded.
+    e.app.store.create_manual(dirty.into(), true).unwrap();
+    let reopened = open(&e.dir);
+    assert!(reopened.store.list().iter().all(|c| c.name == clean));
+}
+
+#[tokio::test]
+async fn nothing_leaves_the_site_before_the_owner_decides() {
+    let e = env();
+    let client = register(&e.app, "Claude", "https://claude.example/cb").await["client_id"].as_str().unwrap().to_string();
+    let good = authorization_query(&client);
+    let bad = [
+        form(&[("client_id", &client), ("response_type", "nope")]),
+        form(&[("client_id", &client), ("response_type", "code")]),
+        format!("{good}&resource=https%3A%2F%2Felsewhere.example"),
+    ];
+    for query in bad {
+        for (router, path) in [(public_routes(e.app.clone()), "authorize"), (private_routes(e.app.clone()), "consent")] {
+            let (status, r, _) = send(router, as_owner(&format!("/oauth/{path}?{query}"))).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{path} {query}");
+            assert!(!r.headers().contains_key(header::LOCATION), "{path} {query}");
+        }
+    }
+    let (status, r, _) = send(public_routes(e.app.clone()), as_owner(&format!("/oauth/authorize?{good}"))).await;
+    assert_eq!(status, StatusCode::FOUND);
+    assert!(r.headers()[header::LOCATION].to_str().unwrap().starts_with("https://c.example/oauth/consent?"));
+}

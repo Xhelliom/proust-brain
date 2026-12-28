@@ -1,6 +1,6 @@
 //! Agent connections (OAuth and manual tokens), in a small JSON file.
 //! Only SHA-256 hashes of the tokens are kept.
-use crate::util::{date, now, random_secret, sha256_b64};
+use crate::util::{clean_name, date, now, random_secret, sha256_b64};
 use serde::{Deserialize, Serialize};
 use std::{collections::HashMap, fs, io::Write, os::unix::fs::OpenOptionsExt, path::{Path, PathBuf}, sync::Mutex};
 
@@ -74,11 +74,18 @@ impl Store {
             Err(e) => return Err(format!("reading the key: {e}")),
         };
         let file = dir.join("connections.json");
-        let connections = match fs::read(&file) {
+        let mut connections: Vec<Connection> = match fs::read(&file) {
             Ok(raw) => serde_json::from_slice(&raw).map_err(|e| format!("unreadable connections.json: {e}"))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(format!("reading the connections: {e}")),
         };
+        // Names saved by an earlier version were not cleaned.
+        for c in &mut connections {
+            c.name = clean_name(&c.name);
+            if c.name.is_empty() {
+                c.name = "Agent".into();
+            }
+        }
         Ok(Self { file, key, connections: Mutex::new(connections), codes: Mutex::new(HashMap::new()) })
     }
 
