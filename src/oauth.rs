@@ -2,9 +2,9 @@
 //! dynamic registration (RFC 7591), authorization with PKCE S256, tokens.
 //!
 //! The `client_id` is the client's record signed by us: nothing to store or clean up.
-//! Until the client and redirect URI are validated, errors are displayed,
-//! never redirected.
-use crate::{App, store::{ACCESS_TTL, Tokens}, util::{b64, now, one_line, same, sha256_b64, sign, unb64}};
+//! Errors are displayed, never redirected: only the owner's decision sends the browser
+//! to the client's site.
+use crate::{App, store::{ACCESS_TTL, Tokens}, util::{b64, clean_name, now, same, sha256_b64, sign, unb64}};
 use axum::{
     Json,
     extract::{Form, RawQuery, State},
@@ -37,11 +37,6 @@ pub struct AuthRequest {
     pub redirect_uri: String,
     pub challenge: String,
     pub state: Option<String>,
-}
-
-pub enum AuthError {
-    Show(&'static str),
-    Redirect(String),
 }
 
 pub async fn resource_metadata(State(app): State<Arc<App>>) -> Json<Value> {
@@ -97,8 +92,7 @@ pub async fn register(State(app): State<Arc<App>>, Json(meta): Json<Value>) -> R
     if redirects.is_empty() || redirects.len() > MAX_REDIRECTS || !redirects.iter().all(|u| acceptable_redirect(u)) {
         return error(StatusCode::BAD_REQUEST, "invalid_redirect_uri", "1 to 5 https URIs, or http://localhost.");
     }
-    let name = one_line(meta["client_name"].as_str().unwrap_or(""), 60);
-    let client = Client { name: if name.is_empty() { "Agent".into() } else { name }, redirects };
+    let client = Client { name: client_name(meta["client_name"].as_str().unwrap_or("")), redirects };
     let payload = b64(&serde_json::to_vec(&client).expect("client record"));
     let client_id = format!("{payload}.{}", sign(&app.store.key, "client", &payload));
     let body = json!({
@@ -114,12 +108,20 @@ pub async fn register(State(app): State<Arc<App>>, Json(meta): Json<Value>) -> R
     (StatusCode::CREATED, NO_STORE, Json(body)).into_response()
 }
 
+fn client_name(declared: &str) -> String {
+    let name = clean_name(declared);
+    if name.is_empty() { "Agent".into() } else { name }
+}
+
 fn resolve_client(app: &App, client_id: &str) -> Option<Client> {
     let (payload, mac) = client_id.split_once('.')?;
     if !same(mac, &sign(&app.store.key, "client", payload)) {
         return None;
     }
-    serde_json::from_slice(&unb64(payload)?).ok()
+    let mut client: Client = serde_json::from_slice(&unb64(payload)?).ok()?;
+    // A `client_id` issued by an earlier version carries the name as it was declared.
+    client.name = client_name(&client.name);
+    Some(client)
 }
 
 /// Exact comparison; only the port may vary on loopback (RFC 8252 §7.3).
@@ -142,29 +144,25 @@ pub fn parse_query(raw: &str) -> Params {
 }
 
 /// Validated on arrival, then again at consent: the browser is not trusted.
-pub fn parse_request(app: &App, raw: &str) -> Result<AuthRequest, AuthError> {
+pub fn parse_request(app: &App, raw: &str) -> Result<AuthRequest, &'static str> {
     let params = parse_query(raw);
     let get = |k: &str| params.get(k).filter(|v| !v.is_empty()).cloned();
     let client_id = get("client_id").unwrap_or_default();
     let client = resolve_client(app, &client_id)
-        .ok_or(AuthError::Show("Unknown application. Remove the connector from the agent, then add it again."))?;
+        .ok_or("Unknown application. Remove the connector from the agent, then add it again.")?;
     let redirect_uri = get("redirect_uri")
         .or_else(|| (client.redirects.len() == 1).then(|| client.redirects[0].clone()))
         .filter(|u| redirect_registered(&client, u))
-        .ok_or(AuthError::Show("Redirect URI not registered for this application."))?;
+        .ok_or("Redirect URI not registered for this application.")?;
     let state = get("state");
-    let fail = |code: &str, text: &str| {
-        let extra = [("error", Some(code)), ("error_description", Some(text)), ("state", state.as_deref())];
-        AuthError::Redirect(redirect_url(app, &redirect_uri, &extra))
-    };
     if get("response_type").as_deref() != Some("code") {
-        return Err(fail("unsupported_response_type", "expected response_type=code"));
+        return Err("Unsupported request: expected response_type=code.");
     }
     let challenge = get("code_challenge")
         .filter(|c| c.len() == 43 && unb64(c).is_some() && params.get("code_challenge_method").is_some_and(|m| m == "S256"))
-        .ok_or_else(|| fail("invalid_request", "PKCE S256 is required"))?;
+        .ok_or("Unsupported request: PKCE S256 is required.")?;
     if !our_resource(app, &params) {
-        return Err(fail("invalid_target", "unknown resource"));
+        return Err("Unknown resource: check the server address given to the agent.");
     }
     Ok(AuthRequest { client_id, client, redirect_uri, challenge, state })
 }
@@ -192,8 +190,7 @@ pub async fn authorize(State(app): State<Arc<App>>, RawQuery(raw): RawQuery) -> 
     let raw = raw.unwrap_or_default();
     match parse_request(&app, &raw) {
         Ok(_) => found(format!("{}/oauth/consent?{raw}", app.public_url)),
-        Err(AuthError::Redirect(to)) => found(to),
-        Err(AuthError::Show(text)) => (StatusCode::BAD_REQUEST, text).into_response(),
+        Err(text) => (StatusCode::BAD_REQUEST, text).into_response(),
     }
 }
 

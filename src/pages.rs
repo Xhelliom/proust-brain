@@ -2,20 +2,20 @@
 //!
 //! CAUTION: these routes trust the identity header set by the authentication proxy. They live on
 //! a separate port that must only be reachable through that proxy. Never add them to the public port.
-use crate::{App, oauth::{AuthError, parse_request, redirect_url}, store::Grant, util::{date, html, now, one_line, same, sign}};
+use crate::{App, oauth::{parse_request, redirect_url}, store::Grant, util::{clean_name, date, html, now, same, sign}};
 use axum::{
     extract::{Form, RawQuery, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
 use std::{collections::HashMap, sync::Arc};
-use url::Url;
+use url::{Host, Url};
 
 const FORM_TTL: u64 = 1800;
 const CSS: &str = "body{font:16px/1.5 system-ui,sans-serif;max-width:40rem;margin:3rem auto;padding:0 1rem;\
 background:Canvas;color:CanvasText;color-scheme:light dark}h1{font-size:1.5rem}h2{font-size:1.15rem;margin-top:2rem}\
 label{display:block;margin:.5rem 0}input[type=text]{font:inherit;padding:.4rem;width:100%;box-sizing:border-box}\
-button{font:inherit;padding:.5rem 1rem;margin:.75rem .5rem 0 0;cursor:pointer}code{overflow-wrap:anywhere}\
+.box,li{overflow-wrap:anywhere}button{font:inherit;padding:.5rem 1rem;margin:.75rem .5rem 0 0;cursor:pointer}code{overflow-wrap:anywhere}\
 li{margin:.5rem 0}textarea{font:14px/1.5 ui-monospace,monospace;width:100%;height:60vh;box-sizing:border-box}\
 pre{overflow:auto;padding:.75rem;border:1px solid GrayText;border-radius:.4rem}table{border-collapse:collapse;display:block;overflow:auto}\
 td,th{border:1px solid GrayText;padding:.3rem .6rem;text-align:left}.box{border:1px solid GrayText;border-radius:.4rem;padding:.75rem 1rem}";
@@ -68,15 +68,21 @@ pub fn check_form(app: &App, headers: &HeaderMap, form: &HashMap<String, String>
 const RIGHTS: &str = "<label><input type=\"radio\" name=\"rights\" value=\"read\" checked> Read only</label>\
 <label><input type=\"radio\" name=\"rights\" value=\"write\"> Read and write</label>";
 
-fn show_auth_error(e: AuthError) -> Response {
-    match e {
-        AuthError::Show(text) => message(StatusCode::BAD_REQUEST, text),
-        AuthError::Redirect(to) => (StatusCode::SEE_OTHER, [(header::LOCATION, to)]).into_response(),
-    }
-}
-
 fn host_of(uri: &str) -> String {
     Url::parse(uri).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_default()
+}
+
+/// Whether a redirect to this address stays on the computer running the browser.
+fn is_loopback(uri: &str) -> bool {
+    match Url::parse(uri).ok().as_ref().and_then(Url::host) {
+        Some(Host::Domain(d)) => {
+            let d = d.trim_end_matches('.');
+            d == "localhost" || d.ends_with(".localhost")
+        }
+        Some(Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(Host::Ipv6(ip)) => ip.to_canonical().is_loopback(),
+        None => false,
+    }
 }
 
 pub async fn consent_form(State(app): State<Arc<App>>, headers: HeaderMap, RawQuery(raw): RawQuery) -> Response {
@@ -86,17 +92,22 @@ pub async fn consent_form(State(app): State<Arc<App>>, headers: HeaderMap, RawQu
     let raw = raw.unwrap_or_default();
     let req = match parse_request(&app, &raw) {
         Ok(r) => r,
-        Err(e) => return show_auth_error(e),
+        Err(text) => return message(StatusCode::BAD_REQUEST, text),
+    };
+    let host = html(&host_of(&req.redirect_uri));
+    let destination = if is_loopback(&req.redirect_uri) {
+        format!("<strong>This computer</strong> ({host})")
+    } else {
+        format!("<strong>{host}</strong>")
     };
     let body = format!(
         "<p>An application is asking for access to your notes. It will connect through:</p>\
-         <p class=\"box\"><strong>{host}</strong></p>\
+         <p class=\"box\">{destination}</p>\
          <p>Deny if you don't recognize this address. The name below is declared by the application and is not verified.</p>\
          <form method=\"post\" action=\"/oauth/consent\"><input type=\"hidden\" name=\"q\" value=\"{q}\">\
          <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
          <label>Name, used in the Git history<input type=\"text\" name=\"name\" maxlength=\"60\" value=\"{name}\"></label>\
          {RIGHTS}<button name=\"choice\" value=\"yes\">Allow</button><button name=\"choice\" value=\"no\">Deny</button></form>",
-        host = html(&host_of(&req.redirect_uri)),
         q = html(&raw),
         csrf = csrf(&app),
         name = html(&req.client.name),
@@ -111,11 +122,11 @@ pub async fn consent_decide(State(app): State<Arc<App>>, headers: HeaderMap, For
     let get = |k: &str| form.get(k).map_or("", String::as_str);
     let req = match parse_request(&app, get("q")) {
         Ok(r) => r,
-        Err(e) => return show_auth_error(e),
+        Err(text) => return message(StatusCode::BAD_REQUEST, text),
     };
     let state = req.state.as_deref();
     let to = if get("choice") == "yes" {
-        let name = one_line(get("name"), 60);
+        let name = clean_name(get("name"));
         let code = app.store.create_code(Grant {
             client_id: req.client_id,
             challenge: req.challenge,
@@ -188,7 +199,7 @@ pub async fn create_token(State(app): State<Arc<App>>, headers: HeaderMap, Form(
     if let Err(r) = check_form(&app, &headers, &form) {
         return r;
     }
-    let name = one_line(form.get("name").map_or("", String::as_str), 60);
+    let name = clean_name(form.get("name").map_or("", String::as_str));
     if name.is_empty() {
         return message(StatusCode::BAD_REQUEST, "Give this agent a name.");
     }
