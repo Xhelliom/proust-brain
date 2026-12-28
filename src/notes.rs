@@ -212,7 +212,7 @@ fn front_matter(text: &str) -> BTreeMap<String, Vec<String>> {
             // Inside an open quote every indented line is text; outside, a list or a `key:` is not.
             while let Some(next) = lines.next_if(|next| {
                 let t = next.trim();
-                deeper(next) && (uncomment(&value).is_none() || !(t.starts_with("- ") || t.ends_with(':') || t.contains(": ")))
+                deeper(next) && (uncomment(&value).is_none() || !(t == "-" || t.starts_with("- ") || t.ends_with(':') || t.contains(": ")))
             }) {
                 let next = next.trim();
                 if next.is_empty() || (next.starts_with('#') && uncomment(&value).is_some()) {
@@ -474,6 +474,18 @@ mod tests {
         let n = Note::new("a.md", "---\nalias:\n  - >\n    two\n    lines # kept\n  - |-\n    other\n  - last\nstatus: active\n---\n");
         assert_eq!(n.meta["alias"], ["two lines # kept", "other", "last"]);
         assert_eq!(n.field("status"), "active");
+    }
+
+    #[test]
+    fn front_matter_empty_dash_item() {
+        for dash in ["- ", "-"] {
+            for indent in ["", "  "] {
+                let n = Note::new("a.md", &format!("---\nalias:\n{indent}{dash}\nsummary: foo\n  {dash}\n---\n"));
+                assert!(n.meta["alias"].is_empty(), "{indent:?}{dash:?}");
+                assert_eq!(n.meta["summary"], ["foo"], "{indent:?}{dash:?}");
+            }
+        }
+        assert_eq!(Note::new("a.md", "---\nsummary: \"a\n  -\n  b\"\n---\n").field("summary"), "a - b");
     }
 
     #[test]
