@@ -1,0 +1,153 @@
+//! The notes: Markdown files on the volume, the only source of truth.
+//!
+//! Git is purely local: one commit per write, for history and rollback.
+//! Every function blocks and is meant to run inside `spawn_blocking`: a write that has
+//! started therefore completes even if the client disconnects.
+use crate::{index::Index, notes, util::content_version};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    sync::{Mutex, MutexGuard},
+};
+
+/// Copied into an empty volume, never restored afterwards.
+const SEED: [(&str, &str); 5] = [
+    ("AGENTS.md", include_str!("../seed/AGENTS.md")),
+    ("CLAUDE.md", include_str!("../seed/CLAUDE.md")),
+    ("templates/project.md", include_str!("../seed/templates/project.md")),
+    ("templates/service.md", include_str!("../seed/templates/service.md")),
+    ("templates/machine.md", include_str!("../seed/templates/machine.md")),
+];
+const FAILED: &str = "Internal server error: nothing was written.";
+
+pub struct Vault {
+    dir: PathBuf,
+    /// Guards the index, the files and the Git repository together.
+    index: Mutex<Index>,
+}
+
+pub struct Written {
+    pub version: String,
+    pub changed: bool,
+}
+
+impl Vault {
+    pub fn open(data: &Path) -> Result<Self, String> {
+        let dir = data.join("notes");
+        fs::create_dir_all(&dir).map_err(|e| format!("creating the notes folder: {e}"))?;
+        let vault = Self { index: Mutex::new(Index::create(&data.join("index.db"))?), dir };
+        if !vault.dir.join(".git").is_dir() {
+            if fs::read_dir(&vault.dir).map_err(|e| e.to_string())?.next().is_none() {
+                for (path, text) in SEED {
+                    vault.put_file(path, text).map_err(|e| format!("seed files: {e}"))?;
+                }
+            }
+            vault.git(&["init", "-q", "-b", "main"])?;
+        }
+        // Single instance: a lock left at startup can only come from a crash.
+        let _ = fs::remove_file(vault.dir.join(".git/index.lock"));
+        // A write interrupted before its commit, or a manual change on the volume.
+        if !vault.git(&["status", "--porcelain"])?.is_empty() {
+            vault.git(&["add", "-A"])?;
+            vault.commit("proust-brain", "Pick up files found at startup")?;
+        }
+        vault.lock().rebuild(&vault.dir)?;
+        Ok(vault)
+    }
+
+    /// Locks everything and gives access to the index.
+    pub fn lock(&self) -> MutexGuard<'_, Index> {
+        self.index.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn read(&self, path: &str) -> Result<Option<String>, String> {
+        let _guard = self.lock();
+        notes::read_file(&self.dir, path)
+    }
+
+    /// `change` receives the current content (`None` if the note does not exist) and returns the new one, or a refusal.
+    pub fn write(
+        &self,
+        path: &str,
+        author: &str,
+        message: &str,
+        change: impl FnOnce(Option<&str>) -> Result<String, String>,
+    ) -> Result<Written, String> {
+        let mut index = self.lock();
+        let current = notes::read_file(&self.dir, path)?;
+        let next = change(current.as_deref())?;
+        let version = content_version(&next);
+        if current.as_deref() == Some(next.as_str()) {
+            return Ok(Written { version, changed: false });
+        }
+        let saved = self
+            .put_file(path, &next)
+            .map_err(|e| e.to_string())
+            .and_then(|()| self.git(&["add", "-f", "--", path]))
+            .and_then(|_| self.commit(author, message));
+        if let Err(e) = saved {
+            eprintln!("write rolled back: {e}");
+            self.undo(path, current.as_deref());
+            return Err(FAILED.into());
+        }
+        // The file is saved: a failing index gets rebuilt, it does not fail the write.
+        if let Err(e) = index.put(path, &next) {
+            eprintln!("index: {e}, rebuilding");
+            if let Err(e) = index.rebuild(&self.dir) {
+                eprintln!("index: {e}");
+            }
+        }
+        Ok(Written { version, changed: true })
+    }
+
+    fn undo(&self, path: &str, previous: Option<&str>) {
+        let restored = match previous {
+            Some(text) => self.put_file(path, text),
+            None => fs::remove_file(self.dir.join(path)),
+        };
+        if let Err(e) = restored {
+            eprintln!("rollback: {e}");
+        }
+        if let Err(e) = self.git(&["reset", "-q"]) {
+            eprintln!("rollback: {e}");
+        }
+    }
+
+    /// Atomic replacement: a crash never leaves a half-written note.
+    fn put_file(&self, path: &str, text: &str) -> std::io::Result<()> {
+        let full = self.dir.join(path);
+        if let Some(parent) = full.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let tmp = self.dir.with_file_name("write.tmp");
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(text.as_bytes())?;
+        file.sync_all()?;
+        fs::rename(&tmp, &full)
+    }
+
+    fn commit(&self, author: &str, message: &str) -> Result<String, String> {
+        self.git(&["commit", "-q", "--author", &format!("{author} <agent@proust-brain.invalid>"), "-m", message])
+    }
+
+    fn git(&self, args: &[&str]) -> Result<String, String> {
+        let output = Command::new("git")
+            .args(["--literal-pathspecs", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"])
+            // The volume may belong to a different user than the container's.
+            .args(["-c", "safe.directory=*", "-c", "gc.autoDetach=false"])
+            .args(args)
+            .current_dir(&self.dir)
+            .env("LC_ALL", "C")
+            .env("GIT_COMMITTER_NAME", "proust-brain")
+            .env("GIT_COMMITTER_EMAIL", "server@proust-brain.invalid")
+            .stdin(Stdio::null())
+            .output()
+            .map_err(|e| format!("git not found: {e}"))?;
+        if output.status.success() {
+            return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+        }
+        Err(format!("git {}: {}", args[0], String::from_utf8_lossy(&output.stderr).trim()))
+    }
+}

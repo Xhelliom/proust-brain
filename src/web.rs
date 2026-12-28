@@ -1,0 +1,217 @@
+//! The owner's interface: browse, read and fix notes. Private port only.
+use crate::{
+    App,
+    index::{Direction, Filter, Index, Item},
+    notes::{self, Note},
+    pages::{check_form, check_user, csrf, message, page},
+    tools,
+    util::{content_version, html},
+};
+use axum::{
+    extract::{Form, Path, Query, State},
+    http::{HeaderMap, StatusCode, header},
+    response::{IntoResponse, Response},
+};
+use pulldown_cmark::{CowStr, Event, LinkType, Options, Parser, Tag};
+use std::{collections::HashMap, sync::Arc};
+
+const MAX_RESULTS: usize = 50;
+type Params = HashMap<String, String>;
+
+fn get<'a>(params: &'a Params, key: &str) -> &'a str {
+    params.get(key).map_or("", String::as_str)
+}
+
+/// Works for URL paths and query parameters alike.
+fn encode(text: &str) -> String {
+    text.bytes()
+        .map(|b| if b.is_ascii_alphanumeric() || b"-_./".contains(&b) { char::from(b).to_string() } else { format!("%{b:02X}") })
+        .collect()
+}
+
+fn link(path: &str) -> String {
+    format!("<a href=\"/note/{}\">{}</a>", encode(path), html(path))
+}
+
+fn items(list: &[Item]) -> String {
+    let row = |i: &Item| {
+        let status = if i.status.is_empty() { String::new() } else { format!(" ({})", html(&i.status)) };
+        format!("<li>{}{status}<br>{}</li>", link(&i.path), html(&i.summary))
+    };
+    format!("<ul>{}</ul>", list.iter().map(row).collect::<String>())
+}
+
+/// Checks the identity, then works off the event loop.
+async fn owner_only(
+    app: Arc<App>,
+    headers: HeaderMap,
+    work: impl FnOnce(&App) -> Result<Response, String> + Send + 'static,
+) -> Response {
+    if let Err(r) = check_user(&app, &headers) {
+        return r;
+    }
+    match tokio::task::spawn_blocking(move || work(&app)).await {
+        Ok(Ok(r)) => r,
+        Ok(Err(e)) => message(StatusCode::BAD_REQUEST, &e),
+        Err(_) => message(StatusCode::INTERNAL_SERVER_ERROR, "Internal server error."),
+    }
+}
+
+pub async fn home(State(app): State<Arc<App>>, headers: HeaderMap, Query(params): Query<Params>) -> Response {
+    owner_only(app, headers, move |app| {
+        let query = get(&params, "q");
+        let index = app.vault.lock();
+        let mut body = format!(
+            "<form><input type=\"text\" name=\"q\" value=\"{}\" placeholder=\"Search\" aria-label=\"Search\"></form>\
+             <p>New note: <a href=\"/edit?template=project\">project</a>, <a href=\"/edit?template=service\">service</a>, \
+             <a href=\"/edit?template=machine\">machine</a>. Rules for agents: {}.</p>",
+            html(query),
+            link("AGENTS.md")
+        );
+        if !query.trim().is_empty() {
+            let (hits, _) = index.search(query, &Filter::default(), MAX_RESULTS)?;
+            body += &if hits.is_empty() { "<p>No note found.</p>".into() } else { items(&hits) };
+            return Ok(page(StatusCode::OK, "Notes", &body));
+        }
+        let all = index.list(&Filter::default())?;
+        let folder = |i: &Item| i.path.split_once('/').map_or("top level", |(f, _)| f).to_string();
+        let mut folders: Vec<String> = all.iter().map(folder).collect();
+        folders.sort();
+        folders.dedup();
+        for name in folders {
+            let inside: Vec<Item> = all.iter().filter(|i| folder(i) == name).cloned().collect();
+            body += &format!("<h2>{} ({})</h2>{}", html(&name), inside.len(), items(&inside));
+        }
+        let broken = index.broken(None)?;
+        if !broken.is_empty() {
+            let rows: String = broken.iter().map(|(from, to)| format!("<li>{} → {}</li>", link(from), html(to))).collect();
+            body += &format!("<h2>Links to missing notes ({})</h2><ul>{rows}</ul>", broken.len());
+        }
+        Ok(page(StatusCode::OK, "Notes", &body))
+    })
+    .await
+}
+
+pub async fn show(State(app): State<Arc<App>>, headers: HeaderMap, Path(path): Path<String>) -> Response {
+    owner_only(app, headers, move |app| {
+        let path = notes::check_path(&path)?;
+        let Some(text) = app.vault.read(&path)? else {
+            return Ok(message(StatusCode::NOT_FOUND, "This note does not exist."));
+        };
+        let index = app.vault.lock();
+        let note = Note::new(&path, &text);
+        let meta: String = note
+            .meta
+            .iter()
+            .filter(|(_, v)| !v.is_empty())
+            .map(|(k, v)| format!("<tr><th>{}</th><td>{}</td></tr>", html(k), html(&v.join(", "))))
+            .collect();
+        let relations: String = index
+            .related(&path, 1, Direction::Both)?
+            .0
+            .iter()
+            .map(|e| {
+                let name = |p: &str| if p == path { "this note".to_string() } else { link(p) };
+                format!("<li>{} → {} → {}</li>", name(&e.from), html(&e.relation), name(&e.to))
+            })
+            .collect();
+        let mut body = format!("<p><a href=\"/edit?path={}\">Edit</a></p>", encode(&path));
+        if !meta.is_empty() {
+            body += &format!("<table>{meta}</table>");
+        }
+        body += &render(&index, notes::body(&text));
+        if !relations.is_empty() {
+            body += &format!("<h2>Relations</h2><ul>{relations}</ul>");
+        }
+        Ok(page(StatusCode::OK, &path, &body))
+    })
+    .await
+}
+
+/// Markdown to HTML. Notes are written by agents: raw HTML is shown as text, links are filtered.
+fn render(index: &Index, markdown: &str) -> String {
+    let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_WIKILINKS;
+    let events = Parser::new_ext(markdown, options).map(|event| match event {
+        Event::Html(raw) | Event::InlineHtml(raw) => Event::Text(raw),
+        Event::Start(Tag::Link { link_type, dest_url, title, id }) => {
+            let dest_url = if matches!(link_type, LinkType::WikiLink { .. }) { wiki_url(index, &dest_url) } else { safe_url(dest_url) };
+            Event::Start(Tag::Link { link_type: LinkType::Inline, dest_url, title, id })
+        }
+        Event::Start(Tag::Image { dest_url, title, id, .. }) => {
+            Event::Start(Tag::Image { link_type: LinkType::Inline, dest_url: safe_url(dest_url), title, id })
+        }
+        other => other,
+    });
+    let mut out = String::new();
+    pulldown_cmark::html::push_html(&mut out, events);
+    out
+}
+
+/// A link to a missing note searches for its name.
+fn wiki_url(index: &Index, target: &str) -> CowStr<'static> {
+    let name = target.split('#').next().unwrap_or(target);
+    match index.resolve(name).ok().and_then(|found| found.into_iter().next()) {
+        Some(path) => format!("/note/{}", encode(&path)).into(),
+        None => format!("/?q={}", encode(name)).into(),
+    }
+}
+
+fn safe_url(url: CowStr<'_>) -> CowStr<'_> {
+    let low = url.to_lowercase();
+    if ["https://", "http://", "mailto:", "#"].iter().any(|p| low.starts_with(p)) { url } else { "#".into() }
+}
+
+fn editor(app: &App, path: &str, version: &str, content: &str, error: &str) -> Response {
+    let notice = if error.is_empty() { String::new() } else { format!("<p class=\"box\" role=\"alert\">{}</p>", html(error)) };
+    // Browsers drop the first newline of a <textarea>, hence the one added here.
+    let body = format!(
+        "{notice}<form method=\"post\" action=\"/edit\"><input type=\"hidden\" name=\"csrf\" value=\"{}\">\
+         <input type=\"hidden\" name=\"version\" value=\"{}\">\
+         <label>Path<input type=\"text\" name=\"path\" value=\"{}\" placeholder=\"projects/my-project.md\" required{}></label>\
+         <label>Content<textarea name=\"content\" spellcheck=\"false\">\n{}</textarea></label><button>Save</button></form>",
+        csrf(app),
+        html(version),
+        html(path),
+        if version.is_empty() { "" } else { " readonly" },
+        html(content),
+    );
+    let status = if error.is_empty() { StatusCode::OK } else { StatusCode::BAD_REQUEST };
+    page(status, if version.is_empty() { "New note" } else { "Edit" }, &body)
+}
+
+pub async fn edit_form(State(app): State<Arc<App>>, headers: HeaderMap, Query(params): Query<Params>) -> Response {
+    owner_only(app, headers, move |app| {
+        let (path, template) = (get(&params, "path"), get(&params, "template"));
+        if path.is_empty() {
+            let text = if template.is_empty() { None } else { app.vault.read(&notes::check_path(&format!("templates/{template}.md"))?)? };
+            return Ok(editor(app, "", "", &text.unwrap_or_default(), ""));
+        }
+        let path = notes::check_path(path)?;
+        let text = app.vault.read(&path)?;
+        let version = text.as_deref().map(content_version).unwrap_or_default();
+        Ok(editor(app, &path, &version, &text.unwrap_or_default(), ""))
+    })
+    .await
+}
+
+pub async fn save(State(app): State<Arc<App>>, headers: HeaderMap, Form(form): Form<Params>) -> Response {
+    if let Err(r) = check_form(&app, &headers, &form) {
+        return r;
+    }
+    owner_only(app, headers, move |app| {
+        let (path, version) = (get(&form, "path").trim(), get(&form, "version"));
+        let content = get(&form, "content").replace("\r\n", "\n");
+        let saved = notes::check_path(path).and_then(|path| {
+            if path == notes::INDEX {
+                return Err("index.md is generated: pick another name.".into());
+            }
+            tools::replace(app, &path, &format!("{} (web)", app.owner), &format!("{path}: manual edit"), &content, version)
+        });
+        Ok(match saved {
+            Ok(_) => (StatusCode::SEE_OTHER, [(header::LOCATION, format!("/note/{}", encode(path)))]).into_response(),
+            // The submitted text comes back with the error, so nothing is lost.
+            Err(e) => editor(app, path, version, &content, &e),
+        })
+    })
+    .await
+}

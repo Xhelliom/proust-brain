@@ -1,0 +1,62 @@
+# Design
+
+## Decisions
+
+| Topic | Choice | Reason |
+|---|---|---|
+| Storage | Markdown files on the volume, the only source of truth | Readable anywhere, outlives the tool |
+| History | Local Git, one commit per write | Rollback when an agent gets it wrong |
+| Backup | Left to the volume | No remote repository, no SSH key |
+| Search and graph | SQLite (FTS5), rebuilt at every startup | Thousands of notes without another service |
+| Relations | Written in the notes' front matter | Exact, no LLM or extraction |
+| Language | Rust | Always-on service: RAM matters |
+| Agent authentication | Built-in OAuth 2.1 with PKCE, or a manual token | A URL is enough to add the connector |
+| Human identity | Authentication proxy in front of the private port | No password to manage here |
+
+Rejected: a remote Git repository as the database (slow, conflicts, external dependency), graph
+databases and LLM-built graphs (an extra service or a cost per note), embeddings (worth revisiting if
+keyword search starts missing notes).
+
+## Architecture
+
+```
+Agents ── HTTPS ──────► port 8080: /mcp, /oauth/{register,authorize,token}, /.well-known/*
+Human ── auth proxy ──► port 8081: everything else (/, /note, /edit, /agents, /oauth/consent)
+                              │
+          /data: notes/ (Markdown + Git)   index.db (disposable)   connections.json   key
+```
+
+| File | Role |
+|---|---|
+| `main.rs` | Configuration, routes for both ports |
+| `mcp.rs` | MCP protocol: 2026-07-28 and the `initialize` versions |
+| `tools.rs` | `search`, `list`, `read`, `related`, `edit`, `write` |
+| `vault.rs` | Files and commits |
+| `index.rs` | Full-text search and graph |
+| `notes.rs` | Paths, front matter, links, secret detection |
+| `web.rs`, `pages.rs` | Web interface; consent and tokens |
+| `oauth.rs`, `store.rs` | OAuth; connections, hashed tokens |
+| `seed/` | Rules and templates copied into an empty volume |
+
+## Do not break
+
+- **The pages on port 8081 trust the identity header.** Only the authentication proxy may reach that
+  port (use a NetworkPolicy on Kubernetes), never through an unauthenticated route.
+- Single instance: the index and Git assume one process (one replica, `Recreate`).
+- `write` requires the version that was read. `edit` requires the old passage to appear exactly once.
+- Agents cannot write `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` or `README.md` (in any folder), nor `templates/`.
+- `index.md` is generated, it is not a file.
+- An unknown token must not cause any disk write.
+
+## Not verified yet
+
+- No trial with a real client (Claude or others), nor behind a real authentication proxy.
+- No independent security review.
+
+## Useful commands
+
+```sh
+cargo test
+cargo test --release -- --ignored --nocapture benchmark   # 10,000 notes
+git -C /data/notes log -p -- projects/x.md                # history of a note
+```

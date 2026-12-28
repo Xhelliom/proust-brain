@@ -1,0 +1,353 @@
+//! Markdown notes: allowed paths, simple YAML front matter, links, secret detection.
+use regex_lite::Regex;
+use std::{collections::BTreeMap, fs, path::Path, sync::OnceLock};
+
+pub const MAX_NOTE_BYTES: usize = 256 * 1024;
+const MAX_PATH_CHARS: usize = 200;
+const EXCERPT_LINES: usize = 3;
+const EXCERPT_CHARS: usize = 200;
+/// Generated from the front matter: never a file.
+pub const INDEX: &str = "index.md";
+/// Instructions some agents load on their own, from any folder: reserved for the human.
+const PROTECTED: [&str; 5] = ["agents.md", "claude.md", "claude.local.md", "gemini.md", "readme.md"];
+const TEMPLATES_DIR: &str = "templates/";
+/// Relation given to links in the text, as opposed to those in the front matter.
+const MENTION: &str = "mentions";
+
+pub struct Note {
+    pub path: String,
+    pub text: String,
+    pub meta: BTreeMap<String, Vec<String>>,
+}
+
+impl Note {
+    pub fn new(path: &str, text: &str) -> Self {
+        Self { path: path.into(), text: text.into(), meta: front_matter(text) }
+    }
+
+    pub fn field(&self, key: &str) -> &str {
+        self.meta.get(key).and_then(|v| v.first()).map_or("", String::as_str)
+    }
+
+    fn headings(&self) -> impl Iterator<Item = &str> {
+        prose(body(&self.text)).filter(|l| l.starts_with('#')).map(|l| l.trim_start_matches('#').trim())
+    }
+
+    pub fn titles(&self) -> String {
+        self.headings().collect::<Vec<_>>().join(" ")
+    }
+
+    /// Names a link can use to target this note.
+    pub fn names(&self) -> Vec<String> {
+        let file = self.path.rsplit('/').next().unwrap_or(&self.path);
+        let alias = self.meta.get("alias").into_iter().flatten().map(String::as_str);
+        [self.path.as_str(), file].into_iter().chain(self.headings().next()).chain(alias).map(name_key).filter(|n| !n.is_empty()).collect()
+    }
+
+    /// (relation, target name). A front matter key holding `[[links]]` names the relation.
+    pub fn relations(&self) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        for (key, values) in &self.meta {
+            out.extend(values.iter().flat_map(|v| link_targets(v)).map(|t| (key.clone(), name_key(&t))));
+        }
+        for line in prose(body(&self.text)) {
+            // Skip `inline code`: every other segment between backticks.
+            for target in line.split('`').step_by(2).flat_map(link_targets).map(|t| name_key(&t)) {
+                if !out.iter().any(|(_, t)| *t == target) {
+                    out.push((MENTION.into(), target));
+                }
+            }
+        }
+        out
+    }
+}
+
+pub fn name_key(name: &str) -> String {
+    fold(name.trim().trim_end_matches(".md"))
+}
+
+/// Targets of `[[link]]`, `[[link|text]]` and `[[link#heading]]`. `[[ -f x ]]` is shell, not a link.
+fn link_targets(text: &str) -> Vec<String> {
+    static LINK: OnceLock<Regex> = OnceLock::new();
+    let link = LINK.get_or_init(|| Regex::new(r"\[\[([^\[\]|#\s][^\[\]|#\n]*)([|#][^\[\]\n]*)?\]\]").expect("link pattern"));
+    link.captures_iter(text).map(|c| c[1].trim().to_string()).collect()
+}
+
+/// Text without the YAML front matter.
+pub fn body(text: &str) -> &str {
+    let mut end = 0;
+    for (i, line) in text.split_inclusive('\n').enumerate() {
+        end += line.len();
+        match (i, line.trim_end() == "---") {
+            (0, false) => return text,
+            (0, true) | (_, false) => {}
+            (_, true) => return &text[end..],
+        }
+    }
+    text
+}
+
+/// Lines outside code blocks.
+fn prose(text: &str) -> impl Iterator<Item = &str> {
+    let mut in_code = false;
+    text.lines().filter(move |l| {
+        let fence = l.trim_start().starts_with("```") || l.trim_start().starts_with("~~~");
+        in_code ^= fence;
+        !in_code && !fence
+    })
+}
+
+/// Relative path of a `.md` note. Refuses anything outside the vault and hidden files (`.git`).
+pub fn check_path(raw: &str) -> Result<String, String> {
+    let ok_char = |c: char| c.is_alphanumeric() || "-_. ()".contains(c);
+    let valid = !raw.is_empty()
+        && raw.chars().count() <= MAX_PATH_CHARS
+        && raw.ends_with(".md")
+        && raw.split('/').all(|p| {
+            !p.is_empty() && !p.starts_with(['.', '-', ' ']) && !p.ends_with(' ') && p.chars().all(ok_char)
+        });
+    if valid { Ok(raw.to_string()) } else { Err(format!("Invalid path: {raw}. Expected something like projects/my-project.md.")) }
+}
+
+/// What an agent may write; the owner uses the web interface instead.
+pub fn check_writable(path: &str) -> Result<(), String> {
+    if path.to_lowercase() == INDEX {
+        return Err("index.md is generated: it follows the notes' front matter.".into());
+    }
+    let file = path.rsplit('/').next().unwrap_or(path).to_lowercase();
+    if PROTECTED.contains(&file.as_str()) || fold(path).starts_with(TEMPLATES_DIR) {
+        return Err(format!("{path} is protected: only the owner can change it, in the web interface."));
+    }
+    Ok(())
+}
+
+/// An actual note: not a rules file, a template or the index.
+pub fn is_content(path: &str) -> bool {
+    check_writable(path).is_ok()
+}
+
+/// Reads a note without ever following a symlink.
+pub fn read_file(root: &Path, path: &str) -> Result<Option<String>, String> {
+    let mut full = root.to_path_buf();
+    for part in path.split('/') {
+        full.push(part);
+        match fs::symlink_metadata(&full) {
+            Ok(m) if m.file_type().is_symlink() => return Err("Symlink refused.".into()),
+            Ok(_) => {}
+            Err(_) => return Ok(None),
+        }
+    }
+    if !full.is_file() {
+        return Ok(None);
+    }
+    fs::read_to_string(&full).map(Some).map_err(|_| format!("{path} is unreadable (expected UTF-8)."))
+}
+
+/// Sorted paths of the actual notes.
+pub fn paths(root: &Path) -> Vec<String> {
+    let mut paths = Vec::new();
+    walk(root, "", &mut paths);
+    paths.retain(|p| is_content(p));
+    paths.sort();
+    paths
+}
+
+fn walk(root: &Path, rel: &str, out: &mut Vec<String>) {
+    let Ok(entries) = fs::read_dir(root.join(rel)) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let Ok(kind) = entry.file_type() else { continue };
+        if name.starts_with('.') || kind.is_symlink() {
+            continue;
+        }
+        let path = if rel.is_empty() { name } else { format!("{rel}/{name}") };
+        if kind.is_dir() {
+            walk(root, &path, out);
+        } else if path.ends_with(".md") && entry.metadata().is_ok_and(|m| m.len() <= MAX_NOTE_BYTES as u64) {
+            out.push(path);
+        }
+    }
+}
+
+/// A subset of YAML: `key: value`, `key: [a, b]`, dash lists, and `[[links]]` anywhere.
+fn front_matter(text: &str) -> BTreeMap<String, Vec<String>> {
+    let mut meta: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut lines = text.lines();
+    if lines.next().map(str::trim_end) != Some("---") {
+        return meta;
+    }
+    let mut key = String::new();
+    for line in lines.take_while(|l| l.trim_end() != "---") {
+        if let Some(item) = line.trim_start().strip_prefix("- ") {
+            if !key.is_empty() {
+                meta.entry(key.clone()).or_default().extend(values(item));
+            }
+            continue;
+        }
+        let Some((k, v)) = line.split_once(':') else { continue };
+        key = k.trim().to_lowercase();
+        meta.insert(key.clone(), values(v));
+    }
+    meta
+}
+
+fn values(raw: &str) -> Vec<String> {
+    let v = raw.split(" #").next().unwrap_or("").trim();
+    let links = link_targets(v);
+    if !links.is_empty() {
+        return links.into_iter().map(|t| format!("[[{t}]]")).collect();
+    }
+    match v.strip_prefix('[').and_then(|x| x.strip_suffix(']')) {
+        Some(list) => list.split(',').map(unquote).filter(|x| !x.is_empty()).collect(),
+        None if v.is_empty() || v.starts_with('#') => Vec::new(),
+        None => vec![unquote(v)],
+    }
+}
+
+fn unquote(v: &str) -> String {
+    v.trim().trim_matches(['"', '\'']).to_string()
+}
+
+/// Lowercase without accents: "café" and "cafe" find each other.
+pub fn fold(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars().flat_map(char::to_lowercase) {
+        match c {
+            'à' | 'á' | 'â' | 'ä' | 'ã' | 'å' => out.push('a'),
+            'ç' => out.push('c'),
+            'è' | 'é' | 'ê' | 'ë' => out.push('e'),
+            'ì' | 'í' | 'î' | 'ï' => out.push('i'),
+            'ñ' => out.push('n'),
+            'ò' | 'ó' | 'ô' | 'ö' | 'õ' => out.push('o'),
+            'ù' | 'ú' | 'û' | 'ü' => out.push('u'),
+            'ÿ' | 'ý' => out.push('y'),
+            'œ' => out.push_str("oe"),
+            'æ' => out.push_str("ae"),
+            '\u{300}'..='\u{36f}' => {}
+            '’' => out.push('\''),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
+pub fn excerpts(text: &str, terms: &[String]) -> Vec<String> {
+    text.lines()
+        .enumerate()
+        .filter(|(_, l)| {
+            let l = fold(l);
+            terms.iter().any(|t| l.contains(t.as_str()))
+        })
+        .take(EXCERPT_LINES)
+        .map(|(i, l)| format!("l.{}: {}", i + 1, l.trim().chars().take(EXCERPT_CHARS).collect::<String>()))
+        .collect()
+}
+
+/// A safety net, not a guarantee: known secret formats and "password: value".
+pub fn find_secret(text: &str) -> Option<&'static str> {
+    static RULES: OnceLock<Vec<(&str, Regex)>> = OnceLock::new();
+    let rules = RULES.get_or_init(|| {
+        [
+            ("private key", r"-----BEGIN [A-Z ]*PRIVATE KEY"),
+            ("age key", r"AGE-SECRET-KEY-1[0-9A-Z]{20,}"),
+            ("GitHub token", r"\b(gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,})"),
+            ("GitLab token", r"\bglpat-[A-Za-z0-9_-]{20,}"),
+            ("AWS key", r"\b(AKIA|ASIA)[0-9A-Z]{16}\b"),
+            ("API key", r"\bsk-[A-Za-z0-9_-]{20,}"),
+            ("Slack token", r"\bxox[abprs]-[A-Za-z0-9-]{10,}"),
+            ("JWT", r"\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\."),
+            ("credentials in a URL", r"[a-z][a-z0-9+.-]*://[^\s/:@]+:[^\s/@]{6,}@"),
+        ]
+        .map(|(name, re)| (name, Regex::new(re).expect("secret pattern")))
+        .into()
+    });
+    if let Some((name, _)) = rules.iter().find(|(_, re)| re.is_match(text)) {
+        return Some(name);
+    }
+    static ASSIGN: OnceLock<Regex> = OnceLock::new();
+    let assign = ASSIGN.get_or_init(|| {
+        Regex::new(r#"(?i)(mot de passe|mdp|password|passwd|secret|token|api[_ -]?key|cl[eé] api)["'`* ]*[:=]["'`* ]*([^\s"'`]{8,})"#)
+            .expect("assignment pattern")
+    });
+    assign.captures_iter(text).find_map(|c| {
+        let value = &c[2];
+        let looks_secret = value.chars().any(|x| x.is_ascii_digit())
+            && value.chars().any(char::is_alphabetic)
+            && !value.contains("[[")
+            && !value.contains('/')
+            && !value.starts_with(['$', '<', '{']);
+        looks_secret.then_some("password or key")
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn paths() {
+        for p in ["../x.md", "a/../b.md", "/etc/x.md", ".git/x.md", "a//b.md", "a.txt", "a\\b.md", "", "-x.md", "a/\n.md"] {
+            assert!(check_path(p).is_err(), "{p:?}");
+        }
+        for p in ["index.md", "projects/my-project.md", "homelab/Café network.md"] {
+            assert!(check_path(p).is_ok(), "{p:?}");
+        }
+    }
+
+    #[test]
+    fn rules_and_templates_are_protected() {
+        for p in ["AGENTS.md", "Claude.md", "README.md", "templates/project.md", "Templates/x.md", "projects/CLAUDE.md", "a/b/agents.md", "index.md"] {
+            assert!(check_writable(p).is_err(), "{p}");
+        }
+        assert!(check_writable("projects/index.md").is_ok());
+    }
+
+    #[test]
+    fn front_matter_subset() {
+        let n = Note::new("a.md", "---\ntype: project\nstatus: active # idea | active\nstack: [Rust, \"C#\"]\nalias:\n  - One\n  - Two\nrepo:\n---\n# A");
+        assert_eq!(n.field("status"), "active");
+        assert_eq!(n.meta["stack"], ["Rust", "C#"]);
+        assert_eq!(n.meta["alias"], ["One", "Two"]);
+        assert_eq!(n.field("repo"), "");
+    }
+
+    #[test]
+    fn relations() {
+        let text = "---\nhosted_on: [[NAS]]\ndepends_on: [\"[[authentik]]\", '[[traefik|the proxy]]']\nstack: [rust]\n---\n\
+            # My title\nSee [[Café#vlan]] and [[nas]].\n```sh\n[[fake]]\n```\nCode `[[fake]]`, `if [[ -f x ]]` and [[ -f y ]].";
+        let r = Note::new("projects/a.md", text).relations();
+        let r: Vec<(&str, &str)> = r.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        assert_eq!(r, [("depends_on", "authentik"), ("depends_on", "traefik"), ("hosted_on", "nas"), ("mentions", "cafe")]);
+        assert_eq!(Note::new("projects/a.md", text).names(), ["projects/a", "a", "my title"]);
+        assert_eq!(Note::new("a.md", "---\ndepends_on: [[a]], [[b]]\n---\n").relations().len(), 2);
+    }
+
+    #[test]
+    fn body_without_front_matter() {
+        assert_eq!(body("---\na: b\n---\n# T\n---\nx"), "# T\n---\nx");
+        assert_eq!(body("# T\n---\nx"), "# T\n---\nx");
+        assert_eq!(body(""), "");
+    }
+
+    #[test]
+    fn secrets() {
+        for s in [
+            "-----BEGIN OPENSSH PRIVATE KEY-----",
+            "mot de passe : Azerty1234",
+            "**Token** = `abcd1234efgh`",
+            "postgres://user:hunter22@db/x",
+            &format!("ghp_{}", "a1".repeat(18)),
+        ] {
+            assert!(find_secret(s).is_some(), "{s}");
+        }
+        for s in [
+            "Secret: in the password manager",
+            "token: secret/homelab/app1",
+            "password: ${DB_PASSWORD1}",
+            "The token expires after 3600 seconds",
+            "git@github.com:example/notes.git",
+        ] {
+            assert!(find_secret(s).is_none(), "{s}");
+        }
+    }
+}
