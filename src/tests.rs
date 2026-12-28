@@ -501,3 +501,15 @@ async fn benchmark() {
     }
     println!("index: {} MB", fs::metadata(e.dir.join("index.db")).unwrap().len() / 1_000_000);
 }
+
+#[tokio::test]
+async fn unclosed_front_matter_is_refused() {
+    let e = env();
+    let t = e.token();
+    let refused = e.create(&t, "a.md", "---\nstatus: active\n# A").await.unwrap_err();
+    assert!(refused.contains("never closed") && refused.contains("---"), "{refused}");
+    assert!(e.app.vault.read("a.md").unwrap().is_none());
+    e.create(&t, "a.md", "---\nstatus: active\n---\n# A").await.unwrap();
+    let cut = json!({ "path": "a.md", "old_text": "---\n# A", "new_text": "# A", "summary": "s" });
+    assert!(e.tool(&t, "edit", cut).await.unwrap_err().contains("never closed"));
+}

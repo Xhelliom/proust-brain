@@ -259,6 +259,7 @@ fn edit(app: &App, who: &Connection, args: &Value) -> Result<String, String> {
             1 => {
                 let next = text.replacen(old, new, 1);
                 check_size(&next)?;
+                notes::check_front_matter(&next)?;
                 // Joining with the existing text can form a secret.
                 if notes::find_secret(text).is_none() {
                     refuse_secret(&next)?;
@@ -285,6 +286,7 @@ fn author(who: &Connection) -> String {
 pub fn replace(app: &App, path: &str, author: &str, message: &str, content: &str, version: &str) -> Result<crate::vault::Written, String> {
     check_size(content)?;
     refuse_secret(content)?;
+    notes::check_front_matter(content)?;
     let mut next = content.to_string();
     if !next.ends_with('\n') {
         next.push('\n');
