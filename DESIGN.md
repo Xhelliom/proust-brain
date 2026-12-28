@@ -41,7 +41,9 @@ Human ── auth proxy ──► port 8081: everything else (/, /note, /edit, /
 ## Do not break
 
 - **The pages on port 8081 trust the identity header.** Only the authentication proxy may reach that
-  port (use a NetworkPolicy on Kubernetes), never through an unauthenticated route.
+  port, never through an unauthenticated route. The README shows how to isolate it.
+- Rate limits, connection limits and read timeouts are the reverse proxy's job; the server has none.
+  A route added to port 8080 must be added to the README's nginx example, which carries them.
 - Single instance: the index and Git assume one process (one replica, `Recreate`).
 - `write` requires the version that was read. `edit` requires the old passage to appear exactly once.
 - Agents cannot write `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` or `README.md` (in any folder), nor `templates/`.
@@ -64,6 +66,10 @@ Verified:
 - OpenCode renews an invalid access token by itself; a revoked connection gets 401.
 - With the README's nginx example and a stub authentication service, `/healthz` answers on port 8080
   and a client-supplied identity header is replaced.
+- Behind that example, both clients connect with a manual token and with OAuth, a burst of
+  registrations gets 429, and a connection with incomplete headers is closed.
+- With the README's Docker Compose example (self-signed certificate, stub authentication), the proxy
+  reaches port 8081 and a container on another network does not. The Docker host still does.
 
 Not verified:
 
