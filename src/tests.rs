@@ -423,6 +423,26 @@ async fn mcp_protocol() {
     assert_eq!(send(public_routes(e.app.clone()), modern("read")).await.0, StatusCode::BAD_REQUEST);
 }
 
+/// Read-only agents never open AGENTS.md: the honesty rule must come with the handshake.
+#[tokio::test]
+async fn both_generations_send_the_instructions() {
+    let e = env();
+    let t = e.token();
+    let (_, legacy) = e.rpc(&t, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18" } })).await;
+    let discover = json!({ "jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {
+        "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } } });
+    let request = Request::post("/mcp").header("authorization", format!("Bearer {t}")).header("mcp-protocol-version", "2026-07-28")
+        .header("mcp-method", "server/discover").body(Body::from(discover.to_string())).unwrap();
+    let (_, _, text) = send(public_routes(e.app.clone()), request).await;
+    let modern: Value = serde_json::from_str(&text).unwrap();
+    for v in [legacy, modern] {
+        let sent = v["result"]["instructions"].as_str().unwrap_or_else(|| panic!("{v}"));
+        for rule in ["say what they do not cover", "assumed values", "does not come from the notes"] {
+            assert!(sent.contains(rule), "missing {rule:?} in {sent:?}");
+        }
+    }
+}
+
 /// A benchmark, not a test: `cargo test --release -- --ignored --nocapture benchmark`.
 #[tokio::test]
 #[ignore]
