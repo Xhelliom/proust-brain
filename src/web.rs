@@ -115,7 +115,8 @@ pub async fn show(State(app): State<Arc<App>>, headers: HeaderMap, Path(path): P
                 format!("<li>{} → {} → {}</li>", name(&e.from), html(&e.relation), name(&e.to))
             })
             .collect();
-        let mut body = format!("<p><a href=\"/edit?path={}\">Edit</a></p>", encode(&path));
+        let delete = if notes::is_content(&path) { format!(" · <a href=\"/delete?path={}\">Delete</a>", encode(&path)) } else { String::new() };
+        let mut body = format!("<p><a href=\"/edit?path={}\">Edit</a>{delete}</p>", encode(&path));
         if !meta.is_empty() {
             body += &format!("<table>{meta}</table>");
         }
@@ -212,6 +213,55 @@ pub async fn save(State(app): State<Arc<App>>, headers: HeaderMap, Form(form): F
             // The submitted text comes back with the error, so nothing is lost.
             Err(e) => editor(app, path, version, &content, &e),
         })
+    })
+    .await
+}
+
+/// Asks for confirmation, naming the notes that point to this one.
+pub async fn delete_form(State(app): State<Arc<App>>, headers: HeaderMap, Query(params): Query<Params>) -> Response {
+    owner_only(app, headers, move |app| {
+        let path = notes::check_path(get(&params, "path"))?;
+        if !notes::is_content(&path) {
+            return Err(format!("{path} is a rules file, a template or the index: it cannot be deleted."));
+        }
+        let Some(text) = app.vault.read(&path)? else {
+            return Ok(message(StatusCode::NOT_FOUND, "This note does not exist."));
+        };
+        let (edges, truncated) = app.vault.lock().related(&path, 1, Direction::Incoming)?;
+        let mut sources: Vec<String> = edges.into_iter().map(|e| e.from).collect();
+        sources.sort();
+        sources.dedup();
+        let backlinks = if sources.is_empty() {
+            "<p>No note points to it.</p>".to_string()
+        } else {
+            let rows: String = sources.iter().map(|p| format!("<li>{}</li>", link(p))).collect();
+            let more = if truncated { "<p>This list is incomplete: there are more.</p>" } else { "" };
+            format!("<p>These notes point to it, and their links will lead nowhere:</p><ul>{rows}</ul>{more}")
+        };
+        let body = format!(
+            "<p>Delete {}? Its content stays in the Git history.</p>{backlinks}\
+             <form method=\"post\" action=\"/delete\"><input type=\"hidden\" name=\"csrf\" value=\"{}\">\
+             <input type=\"hidden\" name=\"version\" value=\"{}\"><input type=\"hidden\" name=\"path\" value=\"{}\">\
+             <button>Delete</button> <a href=\"/note/{}\">Cancel</a></form>",
+            link(&path),
+            csrf(app),
+            content_version(&text),
+            html(&path),
+            encode(&path),
+        );
+        Ok(page(StatusCode::OK, "Delete a note", &body))
+    })
+    .await
+}
+
+pub async fn delete(State(app): State<Arc<App>>, headers: HeaderMap, Form(form): Form<Params>) -> Response {
+    if let Err(r) = check_form(&app, &headers, &form) {
+        return r;
+    }
+    owner_only(app, headers, move |app| {
+        let path = notes::check_path(get(&form, "path"))?;
+        app.vault.delete(&path, &format!("{} (web)", app.owner), &format!("{path}: deleted"), get(&form, "version"))?;
+        Ok((StatusCode::SEE_OTHER, [(header::LOCATION, "/")]).into_response())
     })
     .await
 }
