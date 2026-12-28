@@ -1,10 +1,11 @@
 FROM rust:1-alpine AS build
-RUN apk add --no-cache musl-dev
+RUN apk add --no-cache git musl-dev
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY src src
 COPY seed seed
-RUN cargo build --release --locked
+# Tests share the release build, so dependencies are compiled only once.
+RUN cargo test --release --locked && cargo build --release --locked
 
 FROM alpine:3
 RUN apk add --no-cache git
