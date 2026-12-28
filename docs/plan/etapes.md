@@ -33,7 +33,7 @@ Relire la sécurité, corriger, puis publier v0.1.0 en pre-release.
 
 ### Lot — Essai d'un second agent (launched, one at a time)
 
-- **Essayer OpenCode avec un vrai modèle, sur des fiches inventées** — working
+- **Essayer OpenCode avec un vrai modèle, sur des fiches inventées** — done
 
   But : savoir si un modèle autre que Claude comprend les six outils. OpenCode n'a été essayé qu'avec des appels dictés par un script, et l'opérateur n'a plus de modèle hébergé chez lui.
   
@@ -46,14 +46,14 @@ Relire la sécurité, corriger, puis publier v0.1.0 en pre-release.
   
   Aucun commit ni PR. Ne crée pas de carte : propose les corrections dans le livrable. Bilan générique : ni machine, ni domaine, ni jeton.
 
-  - [ ] Un vrai modèle autre que Claude a choisi et appelé les six outils depuis OpenCode, ou le blocage est expliqué
-  - [ ] Un tableau compare les 12 réponses d'OpenCode et de Claude Code
-  - [ ] Seules des fiches inventées ont été envoyées au modèle
-  - [ ] L'instance jetable et sa configuration sont supprimées
+  - [x] Un vrai modèle autre que Claude a choisi et appelé les six outils depuis OpenCode, ou le blocage est expliqué
+  - [x] Un tableau compare les 12 réponses d'OpenCode et de Claude Code
+  - [x] Seules des fiches inventées ont été envoyées au modèle
+  - [x] L'instance jetable et sa configuration sont supprimées
 
-### Lot — Corrections de sécurité (planned, one at a time)
+### Lot — Corrections de sécurité (launched, one at a time)
 
-- **Complete the proxy example with limits and isolation** — backlog
+- **Complete the proxy example with limits and isolation** — working
 
   Finding F7, and the documentation part of M5. Files: README.md, DESIGN.md. Add request and connection limits and timeouts to the example, and say plainly that only the proxy may reach port 8081, with a way to isolate that network. Try the example with a real nginx on 127.0.0.1. Keep it short.
   
