@@ -149,6 +149,27 @@ Relire la sécurité, corriger, puis publier v0.1.0 en pre-release.
   - [x] Les tests, clippy, l'image et les six outils sont vérifiés sur la branche principale
   - [x] La conclusion dit si la release peut partir et ce qui reste avant la mise en ligne
 
+### Lot — Dernières corrections avant release (launched, one at a time)
+
+- **Make the connection timeout test reliable** — done
+
+  `incomplete_requests_are_closed_within_30_seconds` in src/tests.rs sometimes fails in the full suite: it mixes a simulated clock with real connections. The server is not at fault. Make the test reliable, for example with a real clock and its cases run in parallel, without weakening what it proves. The release build runs the tests, so a false failure would block a release. Change only src/tests.rs unless there is a strong reason.
+  
+  Details are in the deliverable `verification-securite-conclusion.md` of the card “Vérifier les corrections de sécurité avec un œil neuf”. Public repository: everything in English, invented examples only, no personal data, no session link. Never touch the owner's local trial; throwaway instances on 127.0.0.1 only. Prefer the smallest change and no new dependency. Check with `nix --extra-experimental-features 'nix-command flakes' develop -c cargo test` and `cargo clippy --all-targets -- -D warnings`. Do not commit the Cargo.lock reordering.
+
+  - [x] The full suite runs 200 times without a failure of this test, in debug and in release
+  - [x] The test still fails if the server's time limit is removed
+  - [x] The full suite takes at most about 20 seconds longer
+- **Accept notes that only say where a secret is stored** — done
+
+  Some ordinary mentions are taken for secrets, so a note that contains one can no longer be saved. Files: src/notes.rs, src/tests.rs. Accept the four kinds of lines listed under R1 in the deliverable, such as the path of a password manager entry, while keeping every format refused today refused.
+  
+  Details are in the deliverable `verification-securite-conclusion.md` of the card “Vérifier les corrections de sécurité avec un œil neuf”. Public repository: everything in English, invented examples only, no personal data, no session link. Never touch the owner's local trial; throwaway instances on 127.0.0.1 only. Prefer the smallest change and no new dependency. Check with `nix --extra-experimental-features 'nix-command flakes' develop -c cargo test` and `cargo clippy --all-targets -- -D warnings`. Do not commit the Cargo.lock reordering.
+
+  - [x] The four kinds of lines from R1 are accepted and covered by tests
+  - [x] Every secret format already covered by a test is still refused, in the content, the file name and the change summary
+  - [x] An existing note with such a line can be edited by an agent and from the web page
+
 ### Not in a lot
 
 - **Publier la v0.1.0 en pre-release et démarrer l’image publiée** — backlog

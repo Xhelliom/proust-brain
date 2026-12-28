@@ -4,7 +4,7 @@ use axum::{Router, body::Body, http::{Request, Response, StatusCode, header}};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use std::{fs, net::SocketAddr, path::{Path, PathBuf}, os::unix::fs::PermissionsExt, process::Command, sync::Arc, time::{Duration, Instant}};
-use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, net::{TcpListener, TcpStream}};
+use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, net::{TcpListener, TcpStream}, task::JoinSet};
 use tower::ServiceExt;
 
 struct Env {
@@ -565,7 +565,8 @@ fn head(path: &str, extra: &str, length: usize) -> String {
     format!("POST {path} HTTP/1.1\r\nhost: c\r\nconnection: close\r\n{extra}content-length: {length}\r\n\r\n")
 }
 
-#[tokio::test(start_paused = true)]
+/// On the real clock: a paused one jumps to the deadline whenever a packet is still in flight.
+#[tokio::test]
 async fn incomplete_requests_are_closed_within_30_seconds() {
     let env = env();
     let public = listen(public_routes(env.app.clone()), 16).await;
@@ -583,10 +584,16 @@ async fn incomplete_requests_are_closed_within_30_seconds() {
         (private, "GET / HTTP/1.1\r\n".into()),
         (private, head("/edit", &form, 100) + "a"),
     ];
+    // Below 30 seconds, which is also hyper's own header timeout: that one must not satisfy the test.
+    let limit = Duration::from_secs(28);
+    let mut waiting = JoinSet::new();
     for (addr, sent) in cases {
-        let mut stream = open_with(addr, &sent).await;
-        assert!(until_closed(&mut stream, Duration::from_secs(30)).await.is_some(), "still open: {sent:?}");
+        waiting.spawn(async move {
+            let mut stream = open_with(addr, &sent).await;
+            assert!(until_closed(&mut stream, limit).await.is_some(), "still open: {sent:?}");
+        });
     }
+    waiting.join_all().await;
 }
 
 #[tokio::test]
@@ -712,6 +719,10 @@ const ORDINARY: &[&str] = &[
     "Le token GitHub est dans le trousseau du portable.",
     "npm_config_cache=/var/cache/npm",
     "token: GoogleSecretManager",
+    "password: Vaultwarden/Homelab/Server1",
+    "token: Vaultwarden/Homelab/Server1",
+    "Password Argon2id is used for the local accounts.",
+    "Unlock the vault with your password 1Password keeps the rest.",
 ];
 
 #[tokio::test]
@@ -750,6 +761,26 @@ async fn ordinary_sentences_about_secrets_are_accepted() {
     for path in ["projects/password rotation.md", "projects/reset-password-procedure.md", "homelab/token-ring.md"] {
         e.create(&t, path, "x\n").await.unwrap();
     }
+}
+
+#[tokio::test]
+async fn a_note_saying_where_a_secret_is_stored_can_be_edited() {
+    let e = env();
+    let t = e.token();
+    let text = "# NAS\npassword: Vaultwarden/Homelab/Server1\ntoken: Vaultwarden/Homelab/NAS-02\n\
+        Password Argon2id on this host.\nThe admin password 1Password holds.\nStatus: old\n";
+    // Written to the vault directly: the note was there before the check.
+    e.app.vault.write("machines/nas.md", "owner", "seed", |_| Ok(text.into())).unwrap();
+    let change = json!({ "path": "machines/nas.md", "old_text": "Status: old", "new_text": "Status: new", "summary": "status" });
+    e.tool(&t, "edit", change).await.unwrap();
+
+    let current = e.app.vault.read("machines/nas.md").unwrap().unwrap();
+    let version = crate::util::content_version(&current);
+    let content = current.replace("Status: new", "Status: newer");
+    let csrf = crate::pages::csrf(&e.app);
+    let body = form(&[("csrf", &csrf), ("path", "machines/nas.md"), ("version", &version), ("content", &content)]);
+    assert_eq!(send(private_routes(e.app.clone()), post("/edit", FORM, body)).await.0, StatusCode::SEE_OTHER);
+    assert_eq!(e.app.vault.read("machines/nas.md").unwrap().unwrap(), content);
 }
 
 /// Every file and folder of the notes, and the index, without any right for group or others.
