@@ -4,7 +4,7 @@ use axum::{Router, body::Body, http::{Request, Response, StatusCode, header}};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use std::{fs, net::SocketAddr, path::{Path, PathBuf}, os::unix::fs::PermissionsExt, process::Command, sync::Arc, time::{Duration, Instant}};
-use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, net::{TcpListener, TcpStream}};
+use tokio::{io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader}, net::{TcpListener, TcpStream}, task::JoinSet};
 use tower::ServiceExt;
 
 struct Env {
@@ -565,7 +565,8 @@ fn head(path: &str, extra: &str, length: usize) -> String {
     format!("POST {path} HTTP/1.1\r\nhost: c\r\nconnection: close\r\n{extra}content-length: {length}\r\n\r\n")
 }
 
-#[tokio::test(start_paused = true)]
+/// On the real clock: a paused one jumps to the deadline whenever a packet is still in flight.
+#[tokio::test]
 async fn incomplete_requests_are_closed_within_30_seconds() {
     let env = env();
     let public = listen(public_routes(env.app.clone()), 16).await;
@@ -583,10 +584,16 @@ async fn incomplete_requests_are_closed_within_30_seconds() {
         (private, "GET / HTTP/1.1\r\n".into()),
         (private, head("/edit", &form, 100) + "a"),
     ];
+    // Below 30 seconds, which is also hyper's own header timeout: that one must not satisfy the test.
+    let limit = Duration::from_secs(28);
+    let mut waiting = JoinSet::new();
     for (addr, sent) in cases {
-        let mut stream = open_with(addr, &sent).await;
-        assert!(until_closed(&mut stream, Duration::from_secs(30)).await.is_some(), "still open: {sent:?}");
+        waiting.spawn(async move {
+            let mut stream = open_with(addr, &sent).await;
+            assert!(until_closed(&mut stream, limit).await.is_some(), "still open: {sent:?}");
+        });
     }
+    waiting.join_all().await;
 }
 
 #[tokio::test]
