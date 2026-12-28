@@ -66,25 +66,54 @@ Vérifier avec de vrais agents et de vraies fiches que l'outil rend service.
   - [x] Le résultat de l'essai OAuth est écrit, réussite ou blocage
   - [x] Un livrable donne l'adresse, l'emplacement des jetons (pas leur valeur), les commandes d'arrêt et de suppression, et les défauts trouvés
 
-### Not in a lot
+### Lot — Corrections de l'essai (launched, one at a time)
 
-- **search : montrer les lignes qui répondent, pas les premières** — backlog
+- **Supprimer une fiche depuis la page web** — done
+
+  Aujourd'hui, rien ne permet de supprimer une fiche : il faut effacer le fichier dans le volume et redémarrer. Ajouter la suppression dans la page web, réservée au propriétaire. Fichiers : src/web.rs, src/vault.rs, src/main.rs (route du port privé uniquement), src/tests.rs.
+  - Une page de confirmation nomme la fiche et liste celles qui pointent vers elle. Pas de JavaScript.
+  - Mêmes protections que l'édition : identité du propriétaire, jeton CSRF, version lue (refus si la fiche a changé depuis).
+  - La suppression est un commit Git, donc récupérable ; l'index et le graphe suivent aussitôt.
+  - AGENTS.md, les autres fichiers de règles et templates/ ne se suppriment pas.
+  - Aucun outil MCP de suppression : les agents continuent d'archiver.
+  
+  Dépôt public : code, documentation, commits et PR en anglais, sans donnée personnelle ni lien de session. Bilan générique. Vérifier avec `nix --extra-experimental-features 'nix-command flakes' develop -c cargo test` et `cargo clippy`.
+
+  - [x] Le propriétaire supprime une fiche après confirmation, et elle disparaît de la liste, de la recherche et des relations
+  - [x] Sans identité, sans jeton CSRF valide ou avec une version périmée, rien n'est supprimé
+  - [x] Le contenu supprimé se retrouve dans l'historique Git
+  - [x] Les fichiers de règles et les modèles sont refusés
+  - [x] Aucun outil MCP ni route du port public ne permet de supprimer
+  - [x] Des tests couvrent ces cas
+- **Consignes du serveur : ne répondre qu'avec ce que disent les fiches** — done
+
+  Les agents en lecture n'ouvrent jamais AGENTS.md : le serveur ne le demande qu'avant d'écrire. La règle « si la réponse n'y est pas, dis-le » leur échappe donc, et l'essai a montré un exemple inventé. Ajouter une phrase courte à INSTRUCTIONS (src/tools.rs) : dire ce que les fiches ne disent pas, ne pas compléter avec des valeurs supposées, signaler ce qui ne vient pas des fiches.
+  
+  Dépôt public : code, documentation, commits et PR en anglais, sans donnée personnelle ni lien de session. Bilan générique. Vérifier avec `nix --extra-experimental-features 'nix-command flakes' develop -c cargo test` et `cargo clippy`.
+
+  - [x] INSTRUCTIONS porte la règle en une ou deux phrases, sans dépendre d'un modèle d'IA particulier
+  - [x] Un test vérifie que les deux générations du protocole renvoient ces consignes
+- **search : montrer les lignes qui répondent, pas les premières** — done
 
   Les extraits de search sont les 3 premières lignes contenant n'importe quel mot, même comme simple morceau d'un autre (src/notes.rs, excerpts). Reproduire avec une requête en français contenant « de » et « à », par exemple « mot de passe à changer » : la bonne fiche sort, mais les extraits sont « status: active », le résumé et les alias, jamais la ligne utile. Sans les petits mots, la bonne ligne apparaît.
   Proposition : classer les lignes par nombre de mots distincts trouvés, en début de mot, et écarter l'en-tête, dont le résumé est déjà affiché. Fichier : src/notes.rs.
+  
+  Dépôt public : code, documentation, commits et PR en anglais, sans donnée personnelle ni lien de session. Bilan générique. Vérifier avec `nix --extra-experimental-features 'nix-command flakes' develop -c cargo test` et `cargo clippy`.
 
-  - [ ] La requête « mot de passe à changer » montre en premier la ligne qui contient ces mots
-  - [ ] Les lignes de l en-tête ne servent plus d extrait quand le corps répond
-  - [ ] Un test couvre une requête française avec des mots courts
-- **related : suivre une panne sans se noyer dans les mentions** — backlog
+  - [x] La requête « mot de passe à changer » montre en premier la ligne qui contient ces mots
+  - [x] Les lignes de l en-tête ne servent plus d extrait quand le corps répond
+  - [x] Un test couvre une requête française avec des mots courts
+- **related : suivre une panne sans se noyer dans les mentions** — done
 
   Avec depth 3 et 18 fiches, related en sens incoming depuis une machine renvoie 58 liens, dont 30 mentions et 10 related_to : la question « qu'est-ce qui tombe si cette machine s'arrête ? » n'a pas de réponse lisible. Cause : src/index.rs (related) enchaîne toutes les relations, y compris les simples liens du texte.
   Proposition : au-delà du premier niveau, n'enchaîner que hosted_on et depends_on ; montrer mentions et related_to au premier niveau seulement. Alternative : un paramètre relation. Choisir le plus simple. Fichiers : src/index.rs, src/tools.rs, src/tests.rs. La page web utilise le niveau 1 : elle ne doit pas changer.
+  
+  Dépôt public : code, documentation, commits et PR en anglais, sans donnée personnelle ni lien de session. Bilan générique. Vérifier avec `nix --extra-experimental-features 'nix-command flakes' develop -c cargo test` et `cargo clippy`.
 
-  - [ ] Une chaîne machine, cluster, service, volume se lit en depth 3 sans mention au-delà du niveau 1
-  - [ ] Les relations du niveau 1 restent toutes visibles, dans les deux sens
-  - [ ] Un test couvre un graphe avec mentions en boucle
-- **Modèles et règles : lever les ambiguïtés vues à l'import** — backlog
+  - [x] Une chaîne machine, cluster, service, volume se lit en depth 3 sans mention au-delà du niveau 1
+  - [x] Les relations du niveau 1 restent toutes visibles, dans les deux sens
+  - [x] Un test couvre un graphe avec mentions en boucle
+- **Modèles et règles : lever les ambiguïtés vues à l'import** — done
 
   L'import de vrais projets a montré des manques dans seed/templates/*.md et seed/AGENTS.md. Lire d'abord les réponses de l'opérateur aux questions du livrable import-3-projets.md (carte « Importer 3 projets réels dans la mémoire ») ; sans réponse, les demander.
   À préciser :
@@ -95,33 +124,53 @@ Vérifier avec de vrais agents et de vraies fiches que l'outil rend service.
   - relation incertaine : (to confirm) ne peut pas s'écrire dans l'en-tête, dire de la mettre dans le texte ;
   - verified_on : dire contre quoi (dépôt lu ou système en marche).
   Rester court. Aucun exemple tiré de vraies fiches : le dépôt est public.
+  
+  Dépôt public : code, documentation, commits et PR en anglais, sans donnée personnelle ni lien de session. Bilan générique. Vérifier avec `nix --extra-experimental-features 'nix-command flakes' develop -c cargo test` et `cargo clippy`.
+  
+  Ajouts après la vérification des réponses : rendre utiles les sections de sauvegarde et de déploiement, qui existent déjà dans les modèles ; noter un volume (depends_on) et une contrainte de machine ; chercher dans toutes les sources disponibles avant d'écrire (to confirm). Les titres des modèles livrés dans seed/ restent en anglais, le dépôt étant public. Les autres choix de l'opérateur sont dans les décisions de la roadmap liées à cette carte.
+  
+  Choix de l'opérateur (28/12/2026), rien à lui redemander :
+  - un projet déployé tient en une seule fiche projet, avec url et config ajoutés au modèle ;
+  - les fiches notent les faits utiles pendant une panne (sauvegarde : où et à quelle fréquence ; volumes ; contrainte de machine), jamais les versions ; pour le reste, renvoyer au dépôt GitOps.
+  Pour les autres points, choisir le plus simple.
 
-  - [ ] Chaque point ci-dessus a une réponse d une phrase dans les règles ou un champ dans les modèles
-  - [ ] Les règles restent lisibles en une minute
-  - [ ] cargo test passe
-- **Lire correctement l'en-tête des fiches ou le refuser** — backlog
+  - [x] Chaque point ci-dessus a une réponse d une phrase dans les règles ou un champ dans les modèles
+  - [x] Les règles restent lisibles en une minute
+  - [x] cargo test passe
+- **Lire correctement l'en-tête des fiches ou le refuser** — done
 
   src/notes.rs (front_matter, values) lit mal certains en-têtes sans prévenir. Reproduire en écrivant une fiche avec : « summary: > » suivi de lignes indentées (résumé affiché : >) ; summary: Base: relais "été" (guillemet final perdu) ; un en-tête sans --- de fin (accepté sans remarque). Lire ces formes, ou refuser l'écriture avec un message que l'agent peut suivre. À faire avant l'import de vraies fiches.
+  
+  Dépôt public : code, documentation, commits et PR en anglais, sans donnée personnelle ni lien de session. Bilan générique. Vérifier avec `nix --extra-experimental-features 'nix-command flakes' develop -c cargo test` et `cargo clippy`.
 
-  - [ ] Chacun des trois cas est lu correctement ou refusé avec un message clair
-  - [ ] Les en-têtes valides actuels donnent le même résultat
-  - [ ] Un test couvre chaque cas
-- **Refuser les paramètres inconnus des outils** — backlog
+  - [x] Chacun des trois cas est lu correctement ou refusé avec un message clair
+  - [x] Les en-têtes valides actuels donnent le même résultat
+  - [x] Un test couvre chaque cas
+- **Refuser les paramètres inconnus des outils** — done
 
   Les schémas annoncent additionalProperties: false, mais src/tools.rs ignore les paramètres inconnus. Reproduire : appeler list avec {"dossier":"essai"} ; toutes les fiches reviennent, comme sans filtre. Répondre par une erreur lisible qui nomme le paramètre et ceux acceptés.
+  
+  Dépôt public : code, documentation, commits et PR en anglais, sans donnée personnelle ni lien de session. Bilan générique. Vérifier avec `nix --extra-experimental-features 'nix-command flakes' develop -c cargo test` et `cargo clippy`.
 
-  - [ ] Un paramètre inconnu donne une erreur qui le nomme, pour les six outils
-  - [ ] Un test couvre le cas
-- **Documenter le branchement d'un client et du proxy** — backlog
+  - [x] Un paramètre inconnu donne une erreur qui le nomme, pour les six outils
+  - [x] Un test couvre le cas
+- **Documenter le branchement d'un client et du proxy** — done
 
   README.md ne donne ni exemple de proxy ni configuration de client, et ne cite pas /healthz (port 8080). DESIGN.md dit encore qu'aucun essai avec un vrai client n'a eu lieu. Ajouter un court exemple générique de proxy qui route les chemins et écrase l'en-tête d'identité, la configuration de Claude Code et d'OpenCode par jeton et par OAuth, et mettre à jour « Not verified yet ».
+  
+  Dépôt public : code, documentation, commits et PR en anglais, sans donnée personnelle ni lien de session. Bilan générique. Vérifier avec `nix --extra-experimental-features 'nix-command flakes' develop -c cargo test` et `cargo clippy`.
 
-  - [ ] Le README suffit pour brancher Claude Code et OpenCode
-  - [ ] /healthz est documenté
-  - [ ] DESIGN.md distingue ce qui a été vérifié de ce qui ne l est pas
+  - [x] Le README suffit pour brancher Claude Code et OpenCode
+  - [x] /healthz est documenté
+  - [x] DESIGN.md distingue ce qui a été vérifié de ce qui ne l est pas
+
+### Not in a lot
+
 - **Rejouer l'essai OpenCode avec un vrai modèle** — backlog
 
   Le client OpenCode a appelé les six outils, mais avec des appels dictés par un script, faute de modèle disponible. Rejouer le même scénario avec un vrai modèle, dans la configuration isolée de l'essai. Le livrable de la carte « Monter l'essai local et y connecter deux agents » dit où elle se trouve. Bilan générique : ni machine, ni domaine, ni jeton.
+  
+  Ajout : poser aussi les 12 questions du livrable de la carte « Vérifier que la mémoire répond juste » et remplir la colonne OpenCode du même tableau. Modèle hébergé chez l'opérateur uniquement, ou son accord explicite : les fiches sont privées, aucun fournisseur gratuit.
 
   - [ ] Un vrai modèle a choisi et appelé les six outils depuis OpenCode
   - [ ] Les erreurs de compréhension des descriptions d outils sont notées

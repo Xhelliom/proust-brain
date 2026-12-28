@@ -23,6 +23,8 @@ const FILTER: &str = "(?1 = '' OR substr(n.path, 1, length(?1)) = ?1)
  AND (?3 = '' OR EXISTS (SELECT 1 FROM fields c WHERE c.note = n.id AND c.field = 'status' AND c.value = ?3))
  AND (?4 = '' OR EXISTS (SELECT 1 FROM fields c WHERE c.note = n.id AND c.field = 'stack' AND c.value = ?4))";
 const MAX_EDGES: usize = 100;
+/// The relations that carry a failure from one note to the next, hence the only ones chained.
+const DEPENDENCIES: [&str; 2] = ["hosted_on", "depends_on"];
 
 pub struct Index {
     db: Connection,
@@ -104,16 +106,14 @@ impl Index {
             return Ok(());
         }
         let tx = self.db.transaction().map_err(text)?;
-        for sql in [
-            "DELETE FROM fields WHERE note = (SELECT id FROM notes WHERE path = ?1)",
-            "DELETE FROM names WHERE note = (SELECT id FROM notes WHERE path = ?1)",
-            "DELETE FROM links WHERE note = (SELECT id FROM notes WHERE path = ?1)",
-            "DELETE FROM fts WHERE rowid = (SELECT id FROM notes WHERE path = ?1)",
-            "DELETE FROM notes WHERE path = ?1",
-        ] {
-            tx.execute(sql, [path]).map_err(text)?;
-        }
+        delete(&tx, path).map_err(text)?;
         insert(&tx, &Note::new(path, content)).map_err(text)?;
+        tx.commit().map_err(text)
+    }
+
+    pub fn remove(&mut self, path: &str) -> Result<(), String> {
+        let tx = self.db.transaction().map_err(text)?;
+        delete(&tx, path).map_err(text)?;
         tx.commit().map_err(text)
     }
 
@@ -170,7 +170,8 @@ impl Index {
         q.query_map([path], |r| Ok((r.get(3)?, item(r)?))).map_err(text)?.collect::<Result<_, _>>().map_err(text)
     }
 
-    /// Breadth-first; each relation is returned once. `true`: truncated result.
+    /// Breadth-first; each relation is returned once. Every relation of `start` is returned, but only
+    /// `DEPENDENCIES` are chained further. `true`: truncated result.
     pub fn related(&self, start: &str, depth: usize, direction: Direction) -> Result<(Vec<Edge>, bool), String> {
         let mut seen = HashSet::from([start.to_string()]);
         let mut known = HashSet::new();
@@ -184,6 +185,10 @@ impl Index {
                         continue;
                     }
                     for (relation, found) in self.neighbours(here, outgoing)? {
+                        let dependency = DEPENDENCIES.contains(&relation.as_str());
+                        if level > 1 && !dependency {
+                            continue;
+                        }
                         let (from, to) = if outgoing { (here.clone(), found.path.clone()) } else { (found.path.clone(), here.clone()) };
                         if !known.insert((from.clone(), relation.clone(), to.clone())) {
                             continue;
@@ -191,7 +196,7 @@ impl Index {
                         if edges.len() == MAX_EDGES {
                             return Ok((edges, true));
                         }
-                        if seen.insert(found.path.clone()) {
+                        if dependency && seen.insert(found.path.clone()) {
                             next.push(found.path.clone());
                         }
                         edges.push(Edge { level, from, relation, to, found });
@@ -226,6 +231,19 @@ impl Index {
             .map_err(text)?;
         q.query_map([], |r| r.get(0)).map_err(text)?.collect::<Result<_, _>>().map_err(text)
     }
+}
+
+fn delete(db: &Connection, path: &str) -> rusqlite::Result<()> {
+    for sql in [
+        "DELETE FROM fields WHERE note = (SELECT id FROM notes WHERE path = ?1)",
+        "DELETE FROM names WHERE note = (SELECT id FROM notes WHERE path = ?1)",
+        "DELETE FROM links WHERE note = (SELECT id FROM notes WHERE path = ?1)",
+        "DELETE FROM fts WHERE rowid = (SELECT id FROM notes WHERE path = ?1)",
+        "DELETE FROM notes WHERE path = ?1",
+    ] {
+        db.execute(sql, [path])?;
+    }
+    Ok(())
 }
 
 fn insert(db: &Connection, note: &Note) -> rusqlite::Result<()> {

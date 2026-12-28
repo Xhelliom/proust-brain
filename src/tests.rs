@@ -174,13 +174,110 @@ async fn refresh_token_reuse() {
 #[tokio::test]
 async fn private_pages() {
     let e = env();
-    for path in ["/", "/note/AGENTS.md", "/edit", "/agents", "/oauth/consent"] {
+    for path in ["/", "/note/AGENTS.md", "/edit", "/delete", "/agents", "/oauth/consent"] {
         let bare = || Request::get(path).body(Body::empty()).unwrap();
         assert_eq!(send(private_routes(e.app.clone()), bare()).await.0, StatusCode::FORBIDDEN, "{path}");
         assert_eq!(send(public_routes(e.app.clone()), as_owner(path)).await.0, StatusCode::NOT_FOUND, "{path}");
     }
     let body = form(&[("path", "a.md"), ("content", "x")]);
     assert_eq!(send(private_routes(e.app.clone()), post("/edit", FORM, body)).await.0, StatusCode::FORBIDDEN, "without csrf");
+}
+
+fn delete_form(app: &App, path: &str, version: &str) -> String {
+    form(&[("csrf", &crate::pages::csrf(app)), ("path", path), ("version", version)])
+}
+
+#[tokio::test]
+async fn delete_note() {
+    let e = env();
+    let t = e.token();
+    e.create(&t, "machines/nas (1).md", "---\nalias: [tower]\n---\n# NAS\nzfs pool").await.unwrap();
+    e.create(&t, "homelab/postgres.md", "---\nhosted_on: [\"[[tower]]\"]\n---\n# Postgres").await.unwrap();
+    let path = "machines/nas (1).md";
+    let version = crate::util::content_version(&e.app.vault.read(path).unwrap().unwrap());
+    let get = |path: &'static str| send(private_routes(e.app.clone()), as_owner(path));
+
+    assert!(get("/note/machines/nas%20%281%29.md").await.2.contains("/delete?path=machines/nas%20%281%29.md"));
+    let (status, _, page) = get("/delete?path=machines/nas%20%281%29.md").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(page.contains("machines/nas (1).md") && page.contains("/note/homelab/postgres.md"), "{page}");
+    assert!(page.contains(&format!("value=\"{version}\"")), "{page}");
+    assert!(e.app.vault.read(path).unwrap().is_some(), "confirming only shows a page");
+
+    let (status, r, _) = send(private_routes(e.app.clone()), post("/delete", FORM, delete_form(&e.app, path, &version))).await;
+    assert_eq!((status, r.headers()[header::LOCATION].to_str().unwrap()), (StatusCode::SEE_OTHER, "/"));
+    assert!(e.app.vault.read(path).unwrap().is_none());
+    assert!(!get("/").await.2.contains("/note/machines/"));
+    assert_eq!(e.tool(&t, "search", json!({ "query": "zfs" })).await.unwrap(), "No note found.");
+    assert_eq!(e.tool(&t, "list", json!({ "folder": "machines" })).await.unwrap(), "No notes.");
+    let related = e.tool(&t, "related", json!({ "path": "homelab/postgres.md" })).await.unwrap();
+    assert_eq!(related, "No relations.\nLinks to missing notes: tower\n");
+
+    assert_eq!(e.git(&["status", "--porcelain"]), "");
+    assert_eq!(e.git(&["log", "-1", "--format=%an|%s"]), "moi (web)|machines/nas (1).md: deleted\n");
+    assert!(e.git(&["show", "HEAD~1:machines/nas (1).md"]).contains("zfs pool"));
+}
+
+#[tokio::test]
+async fn delete_refusals() {
+    let e = env();
+    let t = e.token();
+    e.create(&t, "a.md", "keep").await.unwrap();
+    let version = crate::util::content_version("keep\n");
+    let delete = |body: String| send(private_routes(e.app.clone()), post("/delete", FORM, body));
+    let commits = e.git(&["rev-list", "--count", "HEAD"]);
+
+    let anonymous = Request::post("/delete").header("content-type", FORM).body(Body::from(delete_form(&e.app, "a.md", &version))).unwrap();
+    assert_eq!(send(private_routes(e.app.clone()), anonymous).await.0, StatusCode::FORBIDDEN, "without identity");
+    let bare = Request::get("/delete?path=a.md").body(Body::empty()).unwrap();
+    assert_eq!(send(private_routes(e.app.clone()), bare).await.0, StatusCode::FORBIDDEN);
+    for csrf in ["", "9999999999.forged"] {
+        let body = form(&[("csrf", csrf), ("path", "a.md"), ("version", &version)]);
+        assert_eq!(delete(body).await.0, StatusCode::FORBIDDEN, "csrf {csrf:?}");
+    }
+    for stale in ["", "outdated"] {
+        let (status, _, page) = delete(delete_form(&e.app, "a.md", stale)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "version {stale:?}");
+        assert!(page.contains("has changed"), "{page}");
+    }
+    assert_eq!(delete(delete_form(&e.app, "absent.md", &version)).await.0, StatusCode::BAD_REQUEST);
+
+    fs::write(e.dir.join("notes/README.md"), "rules\n").unwrap();
+    for path in ["AGENTS.md", "CLAUDE.md", "README.md", "templates/project.md", "index.md", "../x.md", ".git/x.md"] {
+        let text = e.app.vault.read(path).unwrap().unwrap_or_default();
+        let body = delete_form(&e.app, path, &crate::util::content_version(&text));
+        assert_eq!(delete(body).await.0, StatusCode::BAD_REQUEST, "{path}");
+        assert_eq!(e.app.vault.read(path).unwrap().unwrap_or_default(), text, "{path}");
+    }
+    let (status, _, page) = send(private_routes(e.app.clone()), as_owner("/delete?path=AGENTS.md")).await;
+    assert!(status == StatusCode::BAD_REQUEST && !page.contains("<form"), "{page}");
+    assert!(!send(private_routes(e.app.clone()), as_owner("/note/AGENTS.md")).await.2.contains("/delete"));
+
+    let on_public = post("/delete", FORM, delete_form(&e.app, "a.md", &version));
+    assert_eq!(send(public_routes(e.app.clone()), on_public).await.0, StatusCode::NOT_FOUND);
+    assert!(e.tool(&t, "list", json!({})).await.unwrap().contains("a.md"));
+    let (_, v) = e.rpc(&t, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).await;
+    let names: Vec<&str> = v["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["search", "list", "read", "related", "edit", "write"]);
+
+    assert_eq!(e.app.vault.read("a.md").unwrap().unwrap(), "keep\n");
+    assert_eq!(e.git(&["rev-list", "--count", "HEAD"]), commits);
+}
+
+#[tokio::test]
+async fn deletion_keeps_uncommitted_content_and_rolls_back() {
+    let e = env();
+    // Added by hand on the volume: not in Git yet.
+    fs::write(e.dir.join("notes/manual.md"), "by hand\n").unwrap();
+    let version = crate::util::content_version("by hand\n");
+    let delete = || send(private_routes(e.app.clone()), post("/delete", FORM, delete_form(&e.app, "manual.md", &version)));
+    fs::write(e.dir.join("notes/.git/index.lock"), "").unwrap();
+    assert_eq!(delete().await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(e.app.vault.read("manual.md").unwrap().unwrap(), "by hand\n");
+    fs::remove_file(e.dir.join("notes/.git/index.lock")).unwrap();
+    assert_eq!(delete().await.0, StatusCode::SEE_OTHER);
+    assert!(e.app.vault.read("manual.md").unwrap().is_none());
+    assert_eq!(e.git(&["show", "HEAD~1:manual.md"]), "by hand\n");
 }
 
 #[tokio::test]
@@ -283,6 +380,34 @@ async fn search_and_graph() {
 }
 
 #[tokio::test]
+async fn related_chains_only_dependencies() {
+    let e = env();
+    let t = e.token();
+    // A dependency chain, with mentions going round in a loop over it: nas, service, volume, nas.
+    e.create(&t, "machines/nas.md", "# NAS\nSee [[service]].").await.unwrap();
+    e.create(&t, "homelab/cluster.md", "---\nhosted_on: [\"[[nas]]\"]\n---\n").await.unwrap();
+    e.create(&t, "homelab/service.md", "---\nhosted_on: [\"[[cluster]]\"]\n---\nSee [[volume]].").await.unwrap();
+    e.create(&t, "homelab/volume.md", "---\ndepends_on: [\"[[service]]\"]\nrelated_to: [\"[[cluster]]\"]\n---\nSee [[nas]].").await.unwrap();
+    // Linked to the machine without depending on it: what depends on these notes is not part of the answer.
+    e.create(&t, "projects/diary.md", "About [[nas]].").await.unwrap();
+    e.create(&t, "projects/idea.md", "---\nrelated_to: [\"[[nas]]\"]\n---\n").await.unwrap();
+    e.create(&t, "projects/app.md", "---\ndepends_on: [\"[[diary]]\", \"[[idea]]\"]\n---\n").await.unwrap();
+
+    let related = async |direction: &str| {
+        e.tool(&t, "related", json!({ "path": "machines/nas.md", "direction": direction, "depth": 3 })).await.unwrap()
+    };
+    let chain = "Level 2\n- homelab/service.md --hosted_on--> homelab/cluster.md\nLevel 3\n- homelab/volume.md --depends_on--> homelab/service.md\n";
+    let incoming = "- homelab/cluster.md --hosted_on--> machines/nas.md\n\
+                    - homelab/volume.md --mentions--> machines/nas.md\n\
+                    - projects/diary.md --mentions--> machines/nas.md\n\
+                    - projects/idea.md --related_to--> machines/nas.md\n";
+    assert_eq!(related("incoming").await, format!("Level 1\n{incoming}{chain}"));
+    let outgoing = "- machines/nas.md --mentions--> homelab/service.md\n";
+    assert_eq!(related("outgoing").await, format!("Level 1\n{outgoing}"));
+    assert_eq!(related("both").await, format!("Level 1\n{outgoing}{incoming}{chain}"));
+}
+
+#[tokio::test]
 async fn web_interface() {
     let e = env();
     let t = e.token();
@@ -326,6 +451,26 @@ async fn mcp_protocol() {
     assert_eq!(send(public_routes(e.app.clone()), modern("read")).await.0, StatusCode::BAD_REQUEST);
 }
 
+/// Read-only agents never open AGENTS.md: the honesty rule must come with the handshake.
+#[tokio::test]
+async fn both_generations_send_the_instructions() {
+    let e = env();
+    let t = e.token();
+    let (_, legacy) = e.rpc(&t, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18" } })).await;
+    let discover = json!({ "jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {
+        "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } } });
+    let request = Request::post("/mcp").header("authorization", format!("Bearer {t}")).header("mcp-protocol-version", "2026-07-28")
+        .header("mcp-method", "server/discover").body(Body::from(discover.to_string())).unwrap();
+    let (_, _, text) = send(public_routes(e.app.clone()), request).await;
+    let modern: Value = serde_json::from_str(&text).unwrap();
+    for v in [legacy, modern] {
+        let sent = v["result"]["instructions"].as_str().unwrap_or_else(|| panic!("{v}"));
+        for rule in ["say what they do not cover", "assumed values", "does not come from the notes"] {
+            assert!(sent.contains(rule), "missing {rule:?} in {sent:?}");
+        }
+    }
+}
+
 /// A benchmark, not a test: `cargo test --release -- --ignored --nocapture benchmark`.
 #[tokio::test]
 #[ignore]
@@ -355,4 +500,39 @@ async fn benchmark() {
         println!("{name}: {:?}", start.elapsed());
     }
     println!("index: {} MB", fs::metadata(e.dir.join("index.db")).unwrap().len() / 1_000_000);
+}
+
+#[tokio::test]
+async fn unclosed_front_matter_is_refused() {
+    let e = env();
+    let t = e.token();
+    let refused = e.create(&t, "a.md", "---\nstatus: active\n# A").await.unwrap_err();
+    assert!(refused.contains("never closed") && refused.contains("---"), "{refused}");
+    assert!(e.app.vault.read("a.md").unwrap().is_none());
+    e.create(&t, "a.md", "---\nstatus: active\n---\n# A").await.unwrap();
+    let cut = json!({ "path": "a.md", "old_text": "---\n# A", "new_text": "# A", "summary": "s" });
+    assert!(e.tool(&t, "edit", cut).await.unwrap_err().contains("never closed"));
+}
+
+#[tokio::test]
+async fn unknown_parameters_are_refused() {
+    let e = env();
+    let t = e.token();
+    e.create(&t, "projects/a.md", "# A").await.unwrap();
+    for (name, mut args) in [
+        ("search", json!({ "query": "a" })),
+        ("list", json!({})),
+        ("read", json!({ "path": "projects/a.md" })),
+        ("related", json!({ "path": "projects/a.md" })),
+        ("edit", json!({ "path": "projects/a.md", "old_text": "# A", "new_text": "# B", "summary": "test" })),
+        ("write", json!({ "path": "projects/b.md", "content": "# B", "summary": "test" })),
+    ] {
+        args["dossier"] = json!("essai");
+        let refusal = e.tool(&t, name, args).await.unwrap_err();
+        assert!(refusal.starts_with("Unknown parameter: dossier. Accepted: "), "{name}: {refusal}");
+    }
+    let refusal = e.tool(&t, "list", json!({ "dossier": "essai" })).await.unwrap_err();
+    assert_eq!(refusal, "Unknown parameter: dossier. Accepted: folder, stack, status, type.");
+    assert!(e.tool(&t, "read", json!({ "path": "projects/b.md" })).await.is_err(), "a refused write changes nothing");
+    assert!(e.tool(&t, "read", json!({ "path": "projects/a.md" })).await.unwrap().contains("# A"), "a refused edit changes nothing");
 }

@@ -1,6 +1,6 @@
 //! Markdown notes: allowed paths, simple YAML front matter, links, secret detection.
 use regex_lite::Regex;
-use std::{collections::BTreeMap, fs, path::Path, sync::OnceLock};
+use std::{cmp::Reverse, collections::BTreeMap, fs, path::Path, sync::OnceLock};
 
 pub const MAX_NOTE_BYTES: usize = 256 * 1024;
 const MAX_PATH_CHARS: usize = 200;
@@ -169,7 +169,16 @@ fn walk(root: &Path, rel: &str, out: &mut Vec<String>) {
     }
 }
 
-/// A subset of YAML: `key: value`, `key: [a, b]`, dash lists, and `[[links]]` anywhere.
+/// A header that is opened but never closed would turn the whole note into front matter.
+pub fn check_front_matter(text: &str) -> Result<(), String> {
+    let opened = text.lines().next().is_some_and(|l| l.trim_end() == "---");
+    if opened && body(text).len() == text.len() {
+        return Err("Refused: the front matter opened by --- on the first line is never closed. Add a line with only --- after the last field.".into());
+    }
+    Ok(())
+}
+
+/// A subset of YAML: `key: value`, `key: [a, b]`, dash lists, `>` and `|` blocks, and `[[links]]` anywhere.
 fn front_matter(text: &str) -> BTreeMap<String, Vec<String>> {
     let mut meta: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut lines = text.lines();
@@ -177,7 +186,8 @@ fn front_matter(text: &str) -> BTreeMap<String, Vec<String>> {
         return meta;
     }
     let mut key = String::new();
-    for line in lines.take_while(|l| l.trim_end() != "---") {
+    let mut lines = lines.take_while(|l| l.trim_end() != "---").peekable();
+    while let Some(line) = lines.next() {
         if let Some(item) = line.trim_start().strip_prefix("- ") {
             if !key.is_empty() {
                 meta.entry(key.clone()).or_default().extend(values(item));
@@ -186,16 +196,48 @@ fn front_matter(text: &str) -> BTreeMap<String, Vec<String>> {
         }
         let Some((k, v)) = line.split_once(':') else { continue };
         key = k.trim().to_lowercase();
-        meta.insert(key.clone(), values(v));
+        if !is_block_marker(v) {
+            meta.insert(key.clone(), values(v));
+            continue;
+        }
+        // Folded or literal alike: a value is shown on one line.
+        let mut block: Vec<&str> = Vec::new();
+        while let Some(next) = lines.next_if(|l| l.trim().is_empty() || indent(l) > indent(line)) {
+            block.extend(Some(next.trim()).filter(|l| !l.is_empty()));
+        }
+        meta.insert(key.clone(), block_values(&block.join(" ")));
     }
     meta
 }
 
+fn indent(line: &str) -> usize {
+    line.len() - line.trim_start().len()
+}
+
+/// `>` or `|`, with its optional chomping and indentation indicators.
+fn is_block_marker(raw: &str) -> bool {
+    let v = raw.split(" #").next().unwrap_or("").trim();
+    v.strip_prefix(['>', '|']).is_some_and(|x| x.chars().all(|c| c == '+' || c == '-' || c.is_ascii_digit()))
+}
+
+/// A block is plain text: no comments, quotes or inline lists to interpret.
+fn block_values(text: &str) -> Vec<String> {
+    let links = wrapped_links(text);
+    if !links.is_empty() {
+        return links;
+    }
+    if text.is_empty() { Vec::new() } else { vec![text.to_string()] }
+}
+
+fn wrapped_links(text: &str) -> Vec<String> {
+    link_targets(text).into_iter().map(|t| format!("[[{t}]]")).collect()
+}
+
 fn values(raw: &str) -> Vec<String> {
     let v = raw.split(" #").next().unwrap_or("").trim();
-    let links = link_targets(v);
+    let links = wrapped_links(v);
     if !links.is_empty() {
-        return links.into_iter().map(|t| format!("[[{t}]]")).collect();
+        return links;
     }
     match v.strip_prefix('[').and_then(|x| x.strip_suffix(']')) {
         Some(list) => list.split(',').map(unquote).filter(|x| !x.is_empty()).collect(),
@@ -204,8 +246,17 @@ fn values(raw: &str) -> Vec<String> {
     }
 }
 
+/// Removes the quotes around a value, not the ones that belong to it.
 fn unquote(v: &str) -> String {
-    v.trim().trim_matches(['"', '\'']).to_string()
+    let v = v.trim();
+    for (quote, escaped) in [('"', "\\\""), ('\'', "''")] {
+        if let Some(inner) = v.strip_prefix(quote).and_then(|x| x.strip_suffix(quote))
+            && !inner.replace(escaped, "").contains(quote)
+        {
+            return inner.to_string();
+        }
+    }
+    v.to_string()
 }
 
 /// Lowercase without accents: "café" and "cafe" find each other.
@@ -231,16 +282,36 @@ pub fn fold(text: &str) -> String {
     out
 }
 
+/// The lines holding the most distinct words, best first. Words match at the start of a word only.
+/// The front matter answers only when the body cannot: its summary is already shown with the hit.
 pub fn excerpts(text: &str, terms: &[String]) -> Vec<String> {
-    text.lines()
+    let header = text[..text.len() - body(text).len()].lines().count();
+    let mut found: Vec<(usize, usize, &str)> = text
+        .lines()
         .enumerate()
-        .filter(|(_, l)| {
-            let l = fold(l);
-            terms.iter().any(|t| l.contains(t.as_str()))
+        .filter_map(|(i, line)| {
+            let folded = fold(line);
+            let score = terms
+                .iter()
+                .enumerate()
+                .filter(|(n, t)| !terms[..*n].contains(t) && starts_a_word(&folded, t))
+                .count();
+            (score > 0).then_some((score, i, line))
         })
+        .collect();
+    if found.iter().any(|&(_, i, _)| i >= header) {
+        found.retain(|&(_, i, _)| i >= header);
+    }
+    found.sort_by_key(|&(score, i, _)| (Reverse(score), i));
+    found
+        .into_iter()
         .take(EXCERPT_LINES)
-        .map(|(i, l)| format!("l.{}: {}", i + 1, l.trim().chars().take(EXCERPT_CHARS).collect::<String>()))
+        .map(|(_, i, l)| format!("l.{}: {}", i + 1, l.trim().chars().take(EXCERPT_CHARS).collect::<String>()))
         .collect()
+}
+
+fn starts_a_word(line: &str, term: &str) -> bool {
+    line.match_indices(term).any(|(i, _)| !line[..i].ends_with(char::is_alphanumeric))
 }
 
 /// A safety net, not a guarantee: known secret formats and "password: value".
@@ -312,6 +383,29 @@ mod tests {
     }
 
     #[test]
+    fn front_matter_block_values() {
+        for marker in [">", "|", ">-", "|+", "> # short"] {
+            let n = Note::new("a.md", &format!("---\nsummary: {marker}\n  Two lines:\n  - not an item\n\n  and the end # kept\nstatus: active\n---\n# A"));
+            assert_eq!(n.meta["summary"], ["Two lines: - not an item and the end # kept"], "{marker}");
+            assert_eq!(n.field("status"), "active", "{marker}");
+        }
+        let n = Note::new("a.md", "---\ndepends_on: >\n  [[a]]\n  [[b]]\nsummary: |\n---\n");
+        assert_eq!(n.meta["depends_on"], ["[[a]]", "[[b]]"]);
+        assert_eq!(n.field("summary"), "");
+    }
+
+    #[test]
+    fn front_matter_quotes() {
+        let read = |raw: &str| Note::new("a.md", &format!("---\nsummary: {raw}\n---\n")).field("summary").to_string();
+        for kept in [r#"Base: relais "été""#, r#""été" et "hiver""#, "Les 'relais'", r#""open"#] {
+            assert_eq!(read(kept), kept);
+        }
+        assert_eq!(read(r#""Base: relais""#), "Base: relais");
+        assert_eq!(read("'l''été'"), "l''été");
+        assert_eq!(read(r#""say \"hi\"""#), r#"say \"hi\""#);
+    }
+
+    #[test]
     fn relations() {
         let text = "---\nhosted_on: [[NAS]]\ndepends_on: [\"[[authentik]]\", '[[traefik|the proxy]]']\nstack: [rust]\n---\n\
             # My title\nSee [[Café#vlan]] and [[nas]].\n```sh\n[[fake]]\n```\nCode `[[fake]]`, `if [[ -f x ]]` and [[ -f y ]].";
@@ -327,6 +421,22 @@ mod tests {
         assert_eq!(body("---\na: b\n---\n# T\n---\nx"), "# T\n---\nx");
         assert_eq!(body("# T\n---\nx"), "# T\n---\nx");
         assert_eq!(body(""), "");
+    }
+
+    #[test]
+    fn excerpts_rank_body_lines_by_distinct_word_starts() {
+        let text = "---\nstatus: active\nsummary: Accès à la machine de sauvegarde\nalias: [coffre]\n---\n\
+            # Sauvegarde\nDémarrage automatique de la machine.\nAccès remote de début.\nLe compte admin.\n\
+            Mot de passe à changer après la première connexion.";
+        let find = |query: &str| excerpts(text, &crate::index::search_terms(query));
+        let found = find("mot de passe à changer");
+        assert_eq!(found[0], "l.10: Mot de passe à changer après la première connexion.");
+        assert_eq!(found.len(), 3);
+        assert!(!found.iter().any(|e| e.starts_with("l.2:") || e.starts_with("l.3:")), "{found:?}");
+        // Word starts only: "mot" is not found inside "remote".
+        assert_eq!(find("mot"), ["l.10: Mot de passe à changer après la première connexion."]);
+        // The front matter still answers when the body cannot.
+        assert_eq!(find("coffre"), ["l.4: alias: [coffre]"]);
     }
 
     #[test]

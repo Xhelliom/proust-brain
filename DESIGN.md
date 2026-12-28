@@ -21,7 +21,7 @@ keyword search starts missing notes).
 
 ```
 Agents ── HTTPS ──────► port 8080: /mcp, /oauth/{register,authorize,token}, /.well-known/*
-Human ── auth proxy ──► port 8081: everything else (/, /note, /edit, /agents, /oauth/consent)
+Human ── auth proxy ──► port 8081: everything else (/, /note, /edit, /delete, /agents, /oauth/consent)
                               │
           /data: notes/ (Markdown + Git)   index.db (disposable)   connections.json   key
 ```
@@ -46,12 +46,32 @@ Human ── auth proxy ──► port 8081: everything else (/, /note, /edit, /
 - `write` requires the version that was read. `edit` requires the old passage to appear exactly once.
 - Agents cannot write `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` or `README.md` (in any folder), nor `templates/`.
 - `index.md` is generated, it is not a file.
+- Only the owner deletes, in the web interface; agents archive. There is no MCP tool for it.
 - An unknown token must not cause any disk write.
 
-## Not verified yet
+## Verification status
 
-- No trial with a real client (Claude or others), nor behind a real authentication proxy.
-- No independent security review.
+Trials run by hand on 2026-12-28, on one machine over plain HTTP, behind a local nginx that sets
+the owner's identity itself instead of authenticating.
+
+Verified:
+
+- Claude Code 2.1.358 and OpenCode 1.15.10 connect with a manual token and with OAuth, using the
+  README's settings (the consent form was submitted by a script).
+- A model in Claude Code calls the tools and finds notes with them.
+- OpenCode runs all six tools, from scripted calls rather than a model's choice.
+- A read-only token cannot write.
+- OpenCode renews an invalid access token by itself; a revoked connection gets 401.
+- With the README's nginx example and a stub authentication service, `/healthz` answers on port 8080
+  and a client-supplied identity header is replaced.
+
+Not verified:
+
+- A model using the tools through OpenCode.
+- Token refresh by Claude Code.
+- A real authentication proxy, TLS and a public domain.
+- Other clients, including claude.ai connectors.
+- An independent security review.
 
 ## Useful commands
 
