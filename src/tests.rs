@@ -380,6 +380,34 @@ async fn search_and_graph() {
 }
 
 #[tokio::test]
+async fn related_chains_only_dependencies() {
+    let e = env();
+    let t = e.token();
+    // A dependency chain, with mentions going round in a loop over it: nas, service, volume, nas.
+    e.create(&t, "machines/nas.md", "# NAS\nSee [[service]].").await.unwrap();
+    e.create(&t, "homelab/cluster.md", "---\nhosted_on: [\"[[nas]]\"]\n---\n").await.unwrap();
+    e.create(&t, "homelab/service.md", "---\nhosted_on: [\"[[cluster]]\"]\n---\nSee [[volume]].").await.unwrap();
+    e.create(&t, "homelab/volume.md", "---\ndepends_on: [\"[[service]]\"]\nrelated_to: [\"[[cluster]]\"]\n---\nSee [[nas]].").await.unwrap();
+    // Linked to the machine without depending on it: what depends on these notes is not part of the answer.
+    e.create(&t, "projects/diary.md", "About [[nas]].").await.unwrap();
+    e.create(&t, "projects/idea.md", "---\nrelated_to: [\"[[nas]]\"]\n---\n").await.unwrap();
+    e.create(&t, "projects/app.md", "---\ndepends_on: [\"[[diary]]\", \"[[idea]]\"]\n---\n").await.unwrap();
+
+    let related = async |direction: &str| {
+        e.tool(&t, "related", json!({ "path": "machines/nas.md", "direction": direction, "depth": 3 })).await.unwrap()
+    };
+    let chain = "Level 2\n- homelab/service.md --hosted_on--> homelab/cluster.md\nLevel 3\n- homelab/volume.md --depends_on--> homelab/service.md\n";
+    let incoming = "- homelab/cluster.md --hosted_on--> machines/nas.md\n\
+                    - homelab/volume.md --mentions--> machines/nas.md\n\
+                    - projects/diary.md --mentions--> machines/nas.md\n\
+                    - projects/idea.md --related_to--> machines/nas.md\n";
+    assert_eq!(related("incoming").await, format!("Level 1\n{incoming}{chain}"));
+    let outgoing = "- machines/nas.md --mentions--> homelab/service.md\n";
+    assert_eq!(related("outgoing").await, format!("Level 1\n{outgoing}"));
+    assert_eq!(related("both").await, format!("Level 1\n{outgoing}{incoming}{chain}"));
+}
+
+#[tokio::test]
 async fn web_interface() {
     let e = env();
     let t = e.token();
