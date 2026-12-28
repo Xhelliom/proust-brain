@@ -164,6 +164,44 @@ Vérifier avec de vrais agents et de vraies fiches que l'outil rend service.
   - [x] /healthz est documenté
   - [x] DESIGN.md distingue ce qui a été vérifié de ce qui ne l est pas
 
+### Lot — Contre-épreuve (launched, one at a time)
+
+- **Mettre l'essai à jour et rejouer les 12 questions** — done
+  - after: Read continued lines and quoted # in note front matter
+
+  But : vérifier que les corrections rendent la mémoire plus utile. Les livrables des cartes « Monter l'essai local et y connecter deux agents », « Importer 3 projets réels dans la mémoire » et « Vérifier que la mémoire répond juste » donnent l'adresse, les fiches, les sources et les questions.
+  
+  - Copie d'abord le volume de l'essai dans `~/.local/share/proust-essai/`, en 0700, et vérifie que la copie se lit.
+  - Reconstruis l'image d'essai depuis la branche principale à jour et relance le service avec les mêmes données, les mêmes jetons et le même port sur 127.0.0.1. Ne touche à aucun autre conteneur.
+  - Recopie par la page web les règles et modèles de `seed/`, avec les titres de section des modèles en français. Si l'opérateur les a modifiés, garde ses changements.
+  - Complète les fiches existantes par les outils MCP, selon les nouvelles règles : sauvegarde, volumes, contrainte de machine, déploiement automatique ou non. Lis les sources sans rien y modifier, dépôt GitOps compris. Garde les corrections faites à la main par l'opérateur.
+  - Rejoue les 12 questions avec Claude Code dans les mêmes conditions et le même modèle qu'avant. Compare avant et après : verdicts, nombre d'appels, volume lu.
+  - Vérifie que les tests manuels des cartes du lot « Corrections de l'essai » sont faisables sur l'essai mis à jour ; ne rends aucun verdict.
+  - Laisse le service allumé et supprime tes fiches de test.
+  
+  Conclus : peut-on passer à la revue de sécurité et à la release ?
+  
+  Confidentialité : le dépôt est public. Aucun commit ni PR dans cette carte. Le bilan de fin et les commentaires restent génériques : ni nom de projet, ni machine, ni domaine, ni extrait de fiche, ni jeton. Le détail va seulement dans un livrable de la carte.
+
+  - [x] La copie du volume existe et se lit
+  - [x] L'essai tourne sur la version à jour, avec les fiches et jetons d'avant
+  - [x] Un tableau compare les 12 réponses avant et après
+  - [x] Aucun fichier des projets sources n'est modifié
+  - [x] Le livrable conclut sur le passage à la phase suivante
+- **Read continued lines and quoted # in note front matter** — done
+
+  src/notes.rs (front_matter, values) still loses content silently in three cases:
+  - a plain value continued on indented lines ("summary: foo" then "  bar") drops the continuation;
+  - " #" inside a quoted value is cut as a comment ("ticket #12" reads as "ticket");
+  - a block inside a dash list ("- >") is not read.
+  Read each one, or refuse the write with a message the agent can act on. Keep it small, no new dependency. Tests in src/tests.rs or src/notes.rs.
+  
+  Public repository: everything in English, no personal data, no session link. Check with `nix --extra-experimental-features 'nix-command flakes' develop -c cargo test` and `cargo clippy --all-targets`. Do not commit the Cargo.lock reordering.
+
+  - [x] Each of the three cases is read correctly or refused with a clear message
+  - [x] Front matter that is valid today gives the same result
+  - [x] One test per case
+
 ### Not in a lot
 
 - **Rejouer l'essai OpenCode avec un vrai modèle** — backlog
