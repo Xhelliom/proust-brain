@@ -178,7 +178,8 @@ pub fn check_front_matter(text: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// A subset of YAML: `key: value`, `key: [a, b]`, dash lists, `>` and `|` blocks, and `[[links]]` anywhere.
+/// A subset of YAML: `key: value`, `key: [a, b]`, dash lists, `>` and `|` blocks, values continued on
+/// indented lines, and `[[links]]` anywhere.
 fn front_matter(text: &str) -> BTreeMap<String, Vec<String>> {
     let mut meta: BTreeMap<String, Vec<String>> = BTreeMap::new();
     let mut lines = text.lines();
@@ -188,26 +189,67 @@ fn front_matter(text: &str) -> BTreeMap<String, Vec<String>> {
     let mut key = String::new();
     let mut lines = lines.take_while(|l| l.trim_end() != "---").peekable();
     while let Some(line) = lines.next() {
-        if let Some(item) = line.trim_start().strip_prefix("- ") {
-            if !key.is_empty() {
-                meta.entry(key.clone()).or_default().extend(values(item));
+        let item = line.trim_start().strip_prefix("- ");
+        let raw = match item {
+            Some(item) => item,
+            None => {
+                let Some((k, v)) = line.split_once(':') else { continue };
+                key = k.trim().to_lowercase();
+                v
             }
-            continue;
+        };
+        let deeper = |next: &&str| next.trim().is_empty() || indent(next) > indent(line);
+        let read = if is_block_marker(raw) {
+            // Folded or literal alike: a value is shown on one line.
+            let mut block: Vec<&str> = Vec::new();
+            while let Some(next) = lines.next_if(deeper) {
+                block.extend(Some(next.trim()).filter(|l| !l.is_empty()));
+            }
+            block_values(&block.join(" "))
+        } else {
+            let first = Some(raw.trim()).filter(|v| !v.starts_with('#')).unwrap_or("");
+            let mut value = uncomment(first).unwrap_or(first).to_string();
+            // Inside an open quote every indented line is text; outside, a list or a `key:` is not.
+            while let Some(next) = lines.next_if(|next| {
+                let t = next.trim();
+                deeper(next) && (uncomment(&value).is_none() || !(t.starts_with("- ") || t.ends_with(':') || t.contains(": ")))
+            }) {
+                let next = next.trim();
+                if next.is_empty() || (next.starts_with('#') && uncomment(&value).is_some()) {
+                    continue;
+                }
+                value = format!("{value} {next}").trim_start().to_string();
+                value = uncomment(&value).unwrap_or(&value).to_string();
+            }
+            values(&value)
+        };
+        match item {
+            None => _ = meta.insert(key.clone(), read),
+            Some(_) if !key.is_empty() => meta.entry(key.clone()).or_default().extend(read),
+            Some(_) => {}
         }
-        let Some((k, v)) = line.split_once(':') else { continue };
-        key = k.trim().to_lowercase();
-        if !is_block_marker(v) {
-            meta.insert(key.clone(), values(v));
-            continue;
-        }
-        // Folded or literal alike: a value is shown on one line.
-        let mut block: Vec<&str> = Vec::new();
-        while let Some(next) = lines.next_if(|l| l.trim().is_empty() || indent(l) > indent(line)) {
-            block.extend(Some(next.trim()).filter(|l| !l.is_empty()));
-        }
-        meta.insert(key.clone(), block_values(&block.join(" ")));
     }
     meta
+}
+
+/// The value without its comment: a " #" between quotes is text. `None` while a quote stays open.
+fn uncomment(v: &str) -> Option<&str> {
+    let list = v.starts_with('[');
+    // A quote only opens a value, or an item of an inline list: not the one in "it's".
+    let (mut quote, mut at_start) = (None, true);
+    let mut chars = v.char_indices().peekable();
+    while let Some((i, c)) = chars.next() {
+        match quote {
+            Some('"') if c == '\\' => _ = chars.next(),
+            Some('\'') if c == '\'' && chars.next_if(|&(_, n)| n == '\'').is_some() => {}
+            Some(q) if c == q => quote = None,
+            Some(_) => {}
+            None if at_start && (c == '"' || c == '\'') => (quote, at_start) = (Some(c), false),
+            None if c == ' ' && v[i + 1..].starts_with('#') => return Some(&v[..i]),
+            None => at_start = (at_start && c == ' ') || (list && (c == '[' || c == ',')),
+        }
+    }
+    quote.is_none().then_some(v)
 }
 
 fn indent(line: &str) -> usize {
@@ -234,7 +276,9 @@ fn wrapped_links(text: &str) -> Vec<String> {
 }
 
 fn values(raw: &str) -> Vec<String> {
-    let v = raw.split(" #").next().unwrap_or("").trim();
+    let raw = raw.trim();
+    // A quote that never closes is an ordinary character.
+    let v = uncomment(raw).or_else(|| raw.split(" #").next()).unwrap_or("").trim();
     let links = wrapped_links(v);
     if !links.is_empty() {
         return links;
@@ -392,6 +436,44 @@ mod tests {
         let n = Note::new("a.md", "---\ndepends_on: >\n  [[a]]\n  [[b]]\nsummary: |\n---\n");
         assert_eq!(n.meta["depends_on"], ["[[a]]", "[[b]]"]);
         assert_eq!(n.field("summary"), "");
+    }
+
+    #[test]
+    fn front_matter_continued_values() {
+        let n = Note::new(
+            "a.md",
+            "---\nsummary: foo\n  bar # comment\n  # another\n\n  http://x\nowner: # who\n  someone\ntitle: \"one\n  two: #3\"\n\
+             alias:\n- first\n  half\n- second\nstack: [a,\n  b]\nnested:\n  child: kept\n---\n",
+        );
+        assert_eq!(n.field("summary"), "foo bar http://x");
+        assert_eq!(n.field("owner"), "someone");
+        assert_eq!(n.field("title"), "one two: #3");
+        assert_eq!(n.meta["alias"], ["first half", "second"]);
+        assert_eq!(n.meta["stack"], ["a", "b"]);
+        assert_eq!(n.field("child"), "kept");
+    }
+
+    #[test]
+    fn front_matter_hash_in_quotes() {
+        let n = Note::new(
+            "a.md",
+            "---\nsummary: \"ticket #12\" # comment\nsingle: 'it''s #1'\nescaped: \"say \\\"#2 #3\"\nlist: [\"a #1\", 'b #2'] # c\n\
+             alias:\n  - \"ticket #4\"\nplain: it's here # comment\nopen: \"a # b\n---\n",
+        );
+        assert_eq!(n.field("summary"), "ticket #12");
+        assert_eq!(n.field("single"), "it''s #1");
+        assert_eq!(n.field("escaped"), r##"say \"#2 #3"##);
+        assert_eq!(n.meta["list"], ["a #1", "b #2"]);
+        assert_eq!(n.meta["alias"], ["ticket #4"]);
+        assert_eq!(n.field("plain"), "it's here");
+        assert_eq!(n.field("open"), "\"a");
+    }
+
+    #[test]
+    fn front_matter_block_in_list() {
+        let n = Note::new("a.md", "---\nalias:\n  - >\n    two\n    lines # kept\n  - |-\n    other\n  - last\nstatus: active\n---\n");
+        assert_eq!(n.meta["alias"], ["two lines # kept", "other", "last"]);
+        assert_eq!(n.field("status"), "active");
     }
 
     #[test]
