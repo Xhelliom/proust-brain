@@ -7,6 +7,7 @@ use crate::{index::Index, notes, util::content_version};
 use std::{
     fs,
     io::Write,
+    os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::{Mutex, MutexGuard},
@@ -36,7 +37,7 @@ pub struct Written {
 impl Vault {
     pub fn open(data: &Path) -> Result<Self, String> {
         let dir = data.join("notes");
-        fs::create_dir_all(&dir).map_err(|e| format!("creating the notes folder: {e}"))?;
+        create_private_dirs(&dir).map_err(|e| format!("creating the notes folder: {e}"))?;
         let vault = Self { index: Mutex::new(Index::create(&data.join("index.db"))?), dir };
         if !vault.dir.join(".git").is_dir() {
             if fs::read_dir(&vault.dir).map_err(|e| e.to_string())?.next().is_none() {
@@ -53,6 +54,8 @@ impl Vault {
             vault.git(&["add", "-A"])?;
             vault.commit("proust-brain", "Pick up files found at startup")?;
         }
+        // Volumes written by an earlier version, or files added by hand.
+        make_private(&vault.dir);
         vault.lock().rebuild(&vault.dir)?;
         Ok(vault)
     }
@@ -158,10 +161,12 @@ impl Vault {
     fn put_file(&self, path: &str, text: &str) -> std::io::Result<()> {
         let full = self.dir.join(path);
         if let Some(parent) = full.parent() {
-            fs::create_dir_all(parent)?;
+            create_private_dirs(parent)?;
         }
         let tmp = self.dir.with_file_name("write.tmp");
-        let mut file = fs::File::create(&tmp)?;
+        // A leftover would keep its own mode.
+        let _ = fs::remove_file(&tmp);
+        let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
         file.write_all(text.as_bytes())?;
         file.sync_all()?;
         fs::rename(&tmp, &full)
@@ -176,6 +181,8 @@ impl Vault {
             .args(["--literal-pathspecs", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"])
             // The volume may belong to a different user than the container's.
             .args(["-c", "safe.directory=*", "-c", "gc.autoDetach=false"])
+            // The history is readable by the service user only, whatever the umask.
+            .args(["-c", "core.sharedRepository=0600"])
             .args(args)
             .current_dir(&self.dir)
             .env("LC_ALL", "C")
@@ -188,5 +195,27 @@ impl Vault {
             return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
         }
         Err(format!("git {}: {}", args[0], String::from_utf8_lossy(&output.stderr).trim()))
+    }
+}
+
+fn create_private_dirs(path: &Path) -> std::io::Result<()> {
+    fs::DirBuilder::new().recursive(true).mode(0o700).create(path)
+}
+
+/// Removes every right of group and others, without following symlinks. A file owned by another
+/// user cannot be changed: it is reported and left as it is, inside a folder that is closed.
+fn make_private(path: &Path) {
+    let Ok(meta) = fs::symlink_metadata(path) else { return };
+    if meta.file_type().is_symlink() {
+        return;
+    }
+    let mode = meta.permissions().mode();
+    if mode & 0o077 != 0
+        && let Err(e) = fs::set_permissions(path, fs::Permissions::from_mode(mode & 0o700))
+    {
+        eprintln!("permissions of {}: {e}", path.display());
+    }
+    if meta.is_dir() {
+        fs::read_dir(path).into_iter().flatten().flatten().for_each(|f| make_private(&f.path()));
     }
 }

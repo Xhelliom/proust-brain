@@ -3,7 +3,7 @@
 //! Disposable: rebuilt from the notes at every startup, then kept up to date write by write.
 use crate::notes::{self, Note, fold, name_key};
 use rusqlite::{Connection, Row, params};
-use std::{collections::HashSet, fs, path::Path};
+use std::{collections::HashSet, fs, os::unix::fs::OpenOptionsExt, path::Path};
 
 const SCHEMA: &str = "
 PRAGMA journal_mode = MEMORY;
@@ -83,6 +83,8 @@ impl Index {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(format!("previous index: {e}")),
             _ => {}
         }
+        // SQLite would create it readable by everyone: an empty file is a new database.
+        fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(file).map_err(|e| format!("index: {e}"))?;
         let db = Connection::open(file).map_err(text)?;
         db.execute_batch(SCHEMA).map_err(text)?;
         Ok(Self { db })

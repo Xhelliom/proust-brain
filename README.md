@@ -219,8 +219,38 @@ With a token, read from the `PROUST_BRAIN_TOKEN` environment variable:
 - The server closes incomplete or idle connections within 30 seconds and caps how many are open on
   each port. It has no rate limiting and no per-client limit: the proxy provides them, as in the
   example. Do not expose port 8080 without it.
-- Secret detection is a safety net, not a guarantee. Do not store passwords here.
+- Secret detection is a safety net, not a guarantee: it looks for known formats in the content, the
+  file name and the change summary. Do not store passwords here. If one got in, see
+  [Purging a secret](#purging-a-secret).
+- Notes, their history and the index are readable by the user running the server only. Existing
+  volumes are tightened at startup.
 - Run a single instance, and back up the volume.
+
+### Purging a secret
+
+Editing or deleting a note does not remove a secret from the local Git history, which also holds file
+names and change summaries.
+
+1. **Change the secret first.** Agents may already have read it.
+2. In the web interface, remove it from the note. If it is in the file name, delete the note and
+   create it again under another name.
+3. Stop the server, remove the whole history, and start it again. This works with `docker run` and
+   with [Compose](#isolating-port-8081): `--volumes-from` picks the volume that the container really
+   uses, whatever its name. `docker ps` gives the container's name; note it before stopping it, and do
+   not remove the container.
+
+   ```sh
+   docker stop <container>
+   docker run --rm --volumes-from <container> alpine:3 rm -r /data/notes/.git
+   docker start <container>
+   ```
+
+   If `rm` reports that there is no such file, nothing was purged: check the container's name, and
+   `DATA_DIR` if you changed it.
+
+The server then starts a new history from the current notes. **All earlier versions are lost**,
+including those of deleted notes. Copies made before, such as volume backups or snapshots, still
+hold the secret: delete them too.
 
 ## Development
 
