@@ -192,9 +192,9 @@ Relire la sécurité, corriger, puis publier v0.1.0 en pre-release.
   - [x] L’image publiée se télécharge sans connexion et démarre sur un volume vide, et /healthz répond ok ; ou le refus pour paquet privé est signalé
   - [x] L’essai local n’a pas été modifié
 
-### Not in a lot
+### Lot — README de la release (launched, one at a time)
 
-- **Start from the published image in the README** — backlog
+- **Start from the published image in the README** — done
 
   v0.1.0 is published as a pre-release and `ghcr.io/xhelliom/proust-brain:v0.1.0` (amd64) can be pulled without logging in, but the “Running it” section of README.md only offers `docker build`. Start from the published image first, with its version number (there is no `latest` tag), and keep the local build as the second choice, needed outside amd64.
   
@@ -202,6 +202,6 @@ Relire la sécurité, corriger, puis publier v0.1.0 en pre-release.
   
   Change README.md only, in English. No personal data, no session link.
 
-  - [ ] The README command, copied as is apart from the address and the user name, starts the image on an empty volume and /healthz answers ok
-  - [ ] The README says who reviewed the security, without overstating it
-  - [ ] Only README.md changes
+  - [x] The README command, copied as is apart from the address and the user name, starts the image on an empty volume and /healthz answers ok
+  - [x] The README says who reviewed the security, without overstating it
+  - [x] Only README.md changes
