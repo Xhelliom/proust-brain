@@ -286,6 +286,23 @@ Déployer derrière le proxy d'authentification, puis connecter Claude en lectur
   - [x] README and DESIGN are up to date
   - [x] cargo test and clippy pass
 
+### Lot — Préparation de la v0.1.1 (launched, one at a time)
+
+- **Prepare version 0.1.1** — done
+
+  Get the repository ready for the v0.1.1 pre-release. Do not create the tag or the release: the orchestrator does it once this is merged.
+  
+  - `Cargo.toml` and `Cargo.lock`: version 0.1.1, no dependency change.
+  - `README.md`: every image reference and the sentence about the pre-release move from v0.1.0 to v0.1.1; add `PROXY_SECRET` to the `docker run` and Compose examples if it stays readable.
+  - Look for any other place that names the version.
+  - Publish the release notes in English as a deliverable, `release-notes-v0.1.1.md`: clearer web pages, `PROXY_SECRET` with why to set it when upgrading (the server warns without it), prompts to connect an agent. Short, true to the commits since v0.1.0, no exploitable detail.
+  
+  The repository is public: no personal data, address or machine name.
+
+  - [x] The version is the same everywhere
+  - [x] cargo test and clippy pass, and the image builds
+  - [x] The release notes are published on the card
+
 ## Phase 4 — Mémoire qui se construit seule
 
 Les agents notent seuls ce qu'ils apprennent ; un tri régulier garde ce qui compte et laisse redescendre le reste.
