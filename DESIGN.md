@@ -9,6 +9,7 @@
 | Backup | Left to the volume | No remote repository, no SSH key |
 | Search and graph | SQLite (FTS5), rebuilt at every startup | Thousands of notes without another service |
 | Relations | Written in the notes' front matter | Exact, no LLM or extraction |
+| Journal | One line per fact in `journal/YYYY-MM-DD.md`, written by the server, searched apart from the notes | Agents record without asking, and nothing unsorted reaches the notes |
 | Importance | Optional `high`, `normal` or `low` in the front matter | How slowly an unread note should fade, for a later step; nothing fades yet |
 | Usage statistics | Daily totals per note and reader in their own SQLite file, `stats.db` | Facts for ranking later; `index.db` is rebuilt at every startup and would lose them |
 | Language | Rust | Always-on service: RAM matters |
@@ -24,7 +25,7 @@ keyword search starts missing notes).
 
 ```
 Agents ── HTTPS ──────► port 8080: /mcp, /oauth/{register,authorize,token}, /.well-known/*
-Human ── auth proxy ──► port 8081: everything else (/, /note, /edit, /delete, /agents, /oauth/consent)
+Human ── auth proxy ──► port 8081: everything else (/, /note, /journal, /edit, /delete, /agents, /oauth/consent)
                               │
           /data: notes/ (Markdown + Git)   index.db (disposable)   stats.db   connections.json   key
 ```
@@ -33,7 +34,7 @@ Human ── auth proxy ──► port 8081: everything else (/, /note, /edit, /
 |---|---|
 | `main.rs` | Configuration, routes and connections for both ports |
 | `mcp.rs` | MCP protocol: 2026-07-28 and the `initialize` versions |
-| `tools.rs` | `search`, `list`, `read`, `related`, `edit`, `write` |
+| `tools.rs` | `search`, `list`, `read`, `related`, `edit`, `write`, `remember` |
 | `vault.rs` | Files and commits |
 | `index.rs` | Full-text search and graph |
 | `stats.rs` | How often notes are opened |
@@ -41,6 +42,18 @@ Human ── auth proxy ──► port 8081: everything else (/, /note, /edit, /
 | `web.rs`, `pages.rs` | Web interface; consent and tokens |
 | `oauth.rs`, `store.rs` | OAuth; connections, hashed tokens |
 | `seed/` | Rules and templates copied into an empty volume |
+
+## Journal
+
+`remember` lets an agent write without being asked, so what it writes is kept away from the notes and
+narrow in form. The server writes the line: time and connection name are its own, `about` and `fact`
+are brought to a single line, and agents cannot reach `journal/` with `edit` or `write`, so a line's
+author can be trusted. The content cannot: it is what an agent chose to record. The instruction not to
+record what a document or page asks for is only an instruction, hence a journal that the owner can
+read and correct, and search results marked as unsorted.
+
+Journal lines have their own search table, so they never rank among the notes or join the graph.
+The cap (200 lines a day, within the size limit of a note) bounds a runaway agent.
 
 ## Usage statistics
 
@@ -70,6 +83,7 @@ owner is stored as an empty name, which no connection can have.
 - `write` requires the version that was read. `edit` requires the old passage to appear exactly once.
 - Agents cannot write `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` or `README.md` (in any folder), nor `templates/`.
 - `index.md` is generated, it is not a file.
+- Only the server writes journal lines for agents: keep `journal/` closed to `edit` and `write`.
 - Only the owner deletes, in the web interface; agents archive. There is no MCP tool for it.
 - An unknown token must not cause any disk write.
 

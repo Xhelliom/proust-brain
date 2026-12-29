@@ -56,6 +56,13 @@ pub fn one_line(text: &str, max: usize) -> String {
     clean.trim().chars().take(max).collect()
 }
 
+/// Free text brought to a single line: invisible characters are dropped, and every run of spaces,
+/// line breaks and control characters becomes one space.
+pub fn flatten(text: &str) -> String {
+    let visible: String = text.chars().filter(|c| !invisible(*c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
+    visible.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// An agent's name as stored, shown and put in a commit author: one line, at most 60 characters,
 /// without `<` `>` (they delimit the author's address) or invisible and direction characters.
 /// Empty when nothing readable is left.

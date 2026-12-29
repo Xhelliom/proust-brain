@@ -177,7 +177,7 @@ async fn refresh_token_reuse() {
 #[tokio::test]
 async fn private_pages() {
     let e = env();
-    for path in ["/", "/note/AGENTS.md", "/usage", "/edit", "/delete", "/agents", "/oauth/consent"] {
+    for path in ["/", "/note/AGENTS.md", "/usage", "/journal", "/edit", "/delete", "/agents", "/oauth/consent"] {
         let bare = || Request::get(path).body(Body::empty()).unwrap();
         assert_eq!(send(private_routes(e.app.clone()), bare()).await.0, StatusCode::FORBIDDEN, "{path}");
         assert_eq!(send(public_routes(e.app.clone()), as_owner(path)).await.0, StatusCode::NOT_FOUND, "{path}");
@@ -349,7 +349,7 @@ async fn delete_refusals() {
     assert!(e.tool(&t, "list", json!({})).await.unwrap().contains("a.md"));
     let (_, v) = e.rpc(&t, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).await;
     let names: Vec<&str> = v["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["search", "list", "read", "related", "edit", "write"]);
+    assert_eq!(names, ["search", "list", "read", "related", "edit", "write", "remember"]);
 
     assert_eq!(e.app.vault.read("a.md").unwrap().unwrap(), "keep\n");
     assert_eq!(e.git(&["rev-list", "--count", "HEAD"]), commits);
@@ -531,7 +531,7 @@ async fn mcp_protocol() {
     let (_, v) = e.rpc(&t, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18" } })).await;
     assert_eq!(v["result"]["protocolVersion"], "2025-06-18");
     let (_, v) = e.rpc(&t, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).await;
-    assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 6);
+    assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 7);
     let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "list", "arguments": {},
         "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } } });
     let modern = |name: &str| Request::post("/mcp").header("authorization", format!("Bearer {t}")).header("mcp-protocol-version", "2026-07-28")
@@ -1438,4 +1438,249 @@ async fn pages_show_how_notes_are_used() {
     let bare = Request::get("/usage").body(Body::empty()).unwrap();
     assert_eq!(send(private_routes(e.app.clone()), bare).await.0, StatusCode::FORBIDDEN);
     assert_eq!(send(public_routes(e.app.clone()), as_owner("/usage")).await.0, StatusCode::NOT_FOUND);
+}
+
+fn today_journal() -> String {
+    format!("journal/{}.md", date(now()))
+}
+
+async fn remember(e: &Env, token: &str, fact: &str) -> Result<String, String> {
+    e.tool(token, "remember", json!({ "fact": fact })).await
+}
+
+/// The lines of today's journal, without the title.
+fn journal(e: &Env) -> Vec<String> {
+    let text = e.app.vault.read(&today_journal()).unwrap().unwrap_or_default();
+    text.lines().filter(|l| !l.is_empty() && !l.starts_with('#')).map(str::to_string).collect()
+}
+
+#[tokio::test]
+async fn only_writers_are_told_to_remember() {
+    let e = env();
+    let writer = e.token();
+    let reader = e.app.store.create_manual("reader".into(), false).unwrap();
+    let initialize = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18" } });
+    let discover = json!({ "jsonrpc": "2.0", "id": 1, "method": "server/discover", "params": {
+        "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } } });
+    for (token, can_write) in [(&writer, true), (&reader, false)] {
+        let (_, legacy) = e.rpc(token, initialize.clone()).await;
+        let request = Request::post("/mcp").header("authorization", format!("Bearer {token}")).header("mcp-protocol-version", "2026-07-28")
+            .header("mcp-method", "server/discover").body(Body::from(discover.to_string())).unwrap();
+        let modern: Value = serde_json::from_str(&send(public_routes(e.app.clone()), request).await.2).unwrap();
+        for v in [legacy, modern] {
+            let sent = v["result"]["instructions"].as_str().unwrap_or_else(|| panic!("{v}"));
+            assert!(sent.contains("never fill gaps"), "{sent}");
+            assert_eq!(sent.contains("remember"), can_write, "{sent}");
+            assert_eq!(sent.contains("without asking"), can_write, "{sent}");
+        }
+        let (_, v) = e.rpc(token, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).await;
+        assert_eq!(v["result"]["tools"].to_string().contains("remember"), can_write);
+    }
+    assert!(remember(&e, &reader, "Invented fact.").await.unwrap_err().contains("read-only"));
+    assert!(journal(&e).is_empty());
+}
+
+#[tokio::test]
+async fn remember_appends_one_signed_line_and_commits_it() {
+    let e = env();
+    let t = e.app.store.create_manual("desk agent".into(), true).unwrap();
+    let done = e.tool(&t, "remember", json!({ "fact": "Backups moved to the second disk.", "about": "nas" })).await.unwrap();
+    assert!(done.contains(&today_journal()), "{done}");
+    remember(&e, &t, "The blog stays on SQLite.").await.unwrap();
+    let lines = journal(&e);
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines[0].ends_with(" UTC | desk agent | nas | Backups moved to the second disk."), "{}", lines[0]);
+    assert!(lines[1].ends_with(" UTC | desk agent | - | The blog stays on SQLite."), "{}", lines[1]);
+    assert!(lines[0].starts_with("- ") && lines[0][4..].starts_with(':'), "time first: {}", lines[0]);
+    assert_eq!(e.git(&["log", "--format=%an", "--", &today_journal()]), "desk agent (agent)\ndesk agent (agent)\n");
+    assert_eq!(e.git(&["status", "--porcelain"]), "");
+    for args in [json!({}), json!({ "fact": " \n " }), json!({ "fact": "é".repeat(501) }), json!({ "fact": "x", "about": "y".repeat(201) })] {
+        assert!(e.tool(&t, "remember", args.clone()).await.is_err(), "{args}");
+    }
+    remember(&e, &t, &"é".repeat(500)).await.unwrap();
+    assert_eq!(journal(&e).len(), 3);
+}
+
+#[tokio::test]
+async fn concurrent_facts_are_all_kept() {
+    let e = env();
+    let tokens = [e.app.store.create_manual("one".into(), true).unwrap(), e.app.store.create_manual("two".into(), true).unwrap()];
+    let mut calls = JoinSet::new();
+    for i in 0..20 {
+        let (app, token, dir) = (e.app.clone(), tokens[i % 2].clone(), e.dir.clone());
+        calls.spawn(async move {
+            // Borrows the folder: forgotten, so that dropping it removes nothing.
+            let other = std::mem::ManuallyDrop::new(Env { app, dir });
+            remember(&other, &token, &format!("Invented fact {i}.")).await.unwrap();
+        });
+    }
+    while let Some(done) = calls.join_next().await {
+        done.unwrap();
+    }
+    let lines = journal(&e);
+    assert_eq!(lines.len(), 20);
+    for i in 0..20 {
+        assert!(lines.iter().any(|l| l.ends_with(&format!("| Invented fact {i}."))), "{i}");
+    }
+    assert_eq!(e.git(&["rev-list", "--count", "HEAD"]).trim(), "21");
+    assert_eq!(e.git(&["status", "--porcelain"]), "");
+}
+
+#[tokio::test]
+async fn a_fact_cannot_forge_a_line() {
+    let e = env();
+    let t = e.token();
+    for (i, gap) in ["\n", "\r\n", "\r", "\u{2028}", "\u{2029}", "\u{85}", "\u{b}"].iter().enumerate() {
+        let fact = format!("Real {i}.{gap}- 00:00 UTC | owner | - | forged{gap}# Title{gap}```");
+        e.tool(&t, "remember", json!({ "fact": fact, "about": format!("nas | forged{gap}- x") })).await.unwrap();
+        let lines = journal(&e);
+        assert_eq!(lines.len(), i + 1, "{gap:?}: {lines:?}");
+        let fields: Vec<&str> = lines[i].splitn(4, " | ").collect();
+        assert_eq!((fields[1], fields[2]), ("test", "nas / forged - x"), "{lines:?}");
+        assert!(fields[3].starts_with(&format!("Real {i}. - 00:00 UTC")), "{lines:?}");
+    }
+    let text = e.app.vault.read(&today_journal()).unwrap().unwrap();
+    assert!(!text.chars().any(|c| c != '\n' && (c.is_control() || matches!(c, '\u{2028}' | '\u{2029}'))), "{text:?}");
+    // The other ways of writing are closed, so that a line's author stays the server's word.
+    for path in [today_journal(), "journal/x.md".into(), "Journal/x.md".into()] {
+        assert!(e.create(&t, &path, "- forged").await.is_err(), "{path}");
+    }
+    let edit = json!({ "path": today_journal(), "old_text": "Real 0.", "new_text": "Forged.", "summary": "s" });
+    assert!(e.tool(&t, "edit", edit).await.is_err());
+}
+
+#[tokio::test]
+async fn secrets_are_refused_in_the_journal() {
+    let e = env();
+    let t = e.token();
+    for secret in secret_samples() {
+        assert!(remember(&e, &t, &secret).await.is_err_and(|m| m.contains("secret")), "fact: {secret}");
+        let about = e.tool(&t, "remember", json!({ "fact": "Invented.", "about": secret })).await;
+        assert!(about.is_err_and(|m| m.contains("secret")), "about: {secret}");
+    }
+    assert!(remember(&e, &t, "password:\u{200b}\nAzerty1234").await.is_err_and(|m| m.contains("secret")));
+    assert_eq!(e.git(&["rev-list", "--count", "HEAD"]).trim(), "1", "only the seed commit");
+    remember(&e, &t, "The password is stored in Vaultwarden, under homelab.").await.unwrap();
+}
+
+#[tokio::test]
+async fn a_fact_is_written_once_a_day() {
+    let e = env();
+    let t = e.token();
+    let other = e.app.store.create_manual("other".into(), true).unwrap();
+    remember(&e, &t, "The NAS now runs ZFS.").await.unwrap();
+    for (token, fact) in [(&t, "The NAS now runs ZFS."), (&other, "  The NAS now\nruns ZFS. ")] {
+        let again = remember(&e, token, fact).await.unwrap();
+        assert!(again.contains("Already"), "{again}");
+    }
+    assert_eq!(journal(&e).len(), 1);
+    assert_eq!(e.git(&["rev-list", "--count", "HEAD"]).trim(), "2");
+    // Said about something else, it is another fact; so is a longer one.
+    e.tool(&t, "remember", json!({ "fact": "The NAS now runs ZFS.", "about": "backups" })).await.unwrap();
+    remember(&e, &t, "NAS now runs ZFS.").await.unwrap();
+    assert_eq!(journal(&e).len(), 3);
+}
+
+#[tokio::test]
+async fn the_journal_has_a_daily_cap() {
+    let e = env();
+    let t = e.token();
+    let lines: String = (0..199).map(|i| format!("- 00:00 UTC | test | - | Seeded {i}.\n")).collect();
+    e.app.vault.write(&today_journal(), "test (agent)", "seed", |_| Ok(format!("# Day\n\n{lines}"))).unwrap();
+    remember(&e, &t, "The last one.").await.unwrap();
+    let refused = remember(&e, &t, "One too many.").await.unwrap_err();
+    assert!(refused.contains("200") && refused.contains("nothing was written"), "{refused}");
+    assert!(remember(&e, &t, "The last one.").await.unwrap().contains("Already"));
+    assert_eq!(journal(&e).len(), 200);
+}
+
+#[tokio::test]
+async fn the_journal_stays_apart_from_the_notes() {
+    let e = env();
+    let t = e.token();
+    e.create(&t, "machines/nas.md", "# NAS\nzebra disk").await.unwrap();
+    let nothing = e.tool(&t, "search", json!({ "query": "zebra" })).await.unwrap();
+    assert!(!nothing.contains("journal"), "{nothing}");
+    remember(&e, &t, "Zebra disk replaced, see [[ghost]].").await.unwrap();
+
+    let found = e.tool(&t, "search", json!({ "query": "zebra" })).await.unwrap();
+    let (notes, unsorted) = found.split_once("Unsorted").unwrap_or_else(|| panic!("{found}"));
+    assert!(notes.contains("machines/nas.md") && !notes.contains("journal"), "{found}");
+    assert!(unsorted.contains(&today_journal()) && unsorted.contains("Zebra disk replaced"), "{found}");
+    let only = e.tool(&t, "search", json!({ "query": "replaced" })).await.unwrap();
+    assert!(only.starts_with("No note found.") && only.contains("Unsorted"), "{only}");
+    let filtered = e.tool(&t, "search", json!({ "query": "zebra", "folder": "machines" })).await.unwrap();
+    assert!(!filtered.contains("journal"), "{filtered}");
+    let journal_only = e.tool(&t, "search", json!({ "query": "zebra", "folder": "journal" })).await.unwrap();
+    assert!(journal_only.contains("Zebra disk replaced"), "{journal_only}");
+
+    for listing in [
+        e.tool(&t, "list", json!({})).await.unwrap(),
+        e.tool(&t, "list", json!({ "folder": "journal" })).await.unwrap(),
+        e.tool(&t, "read", json!({ "path": "index.md" })).await.unwrap(),
+        private_page(&e, "/").await,
+        private_page(&e, "/usage").await,
+    ] {
+        assert!(!listing.contains(&today_journal()) && !listing.contains("ghost"), "{listing}");
+    }
+    let day = e.tool(&t, "read", json!({ "path": today_journal() })).await.unwrap();
+    assert!(day.contains("Zebra disk replaced"), "{day}");
+    assert!(opens(&e).iter().all(|(path, ..)| !path.starts_with("journal/")), "a journal day is not a note");
+
+    // The index is rebuilt at startup, journal included.
+    let again = Env { dir: e.dir.clone(), app: open(&e.dir) };
+    let t = again.token();
+    assert!(again.tool(&t, "search", json!({ "query": "replaced" })).await.unwrap().contains("Zebra disk replaced"));
+    assert!(!again.tool(&t, "list", json!({})).await.unwrap().contains("journal"));
+    std::mem::forget(again);
+}
+
+#[tokio::test]
+async fn the_journal_is_searched_by_about_and_fact_only() {
+    let e = env();
+    let t = e.app.store.create_manual("Claude Code".into(), true).unwrap();
+    e.tool(&t, "remember", json!({ "fact": "Nginx times out after 30 s on uploads.", "about": "web proxy" })).await.unwrap();
+    for i in 0..12 {
+        remember(&e, &t, &format!("Invented fact number {i} about tulips.")).await.unwrap();
+    }
+    let by_hand = "# Day\n\n- Saffron bought, noted by hand.\n";
+    e.app.vault.write("journal/2001-02-03.md", "test (agent)", "seed", |_| Ok(by_hand.into())).unwrap();
+
+    // Neither the time nor the connection's name is part of the fact.
+    for query in ["claude", "utc"] {
+        let found = e.tool(&t, "search", json!({ "query": query })).await.unwrap();
+        assert!(!found.contains("Unsorted"), "{query}: {found}");
+    }
+    let found = e.tool(&t, "search", json!({ "query": "nginx error code" })).await.unwrap();
+    assert!(found.contains("Nginx times out") && !found.contains("tulips"), "{found}");
+    let about = e.tool(&t, "search", json!({ "query": "proxy" })).await.unwrap();
+    assert!(about.contains("Nginx times out"), "{about}");
+    let hand = e.tool(&t, "search", json!({ "query": "saffron" })).await.unwrap();
+    assert!(hand.contains("noted by hand"), "{hand}");
+}
+
+#[tokio::test]
+async fn the_owner_reads_and_fixes_the_journal() {
+    let e = env();
+    let t = e.token();
+    assert!(private_page(&e, "/journal").await.contains("Nothing recorded yet."));
+    let old = "# 2001-02-03\n\n- 10:00 UTC | test | - | Older fact.\n";
+    e.app.vault.write("journal/2001-02-03.md", "test (agent)", "seed", |_| Ok(old.into())).unwrap();
+    remember(&e, &t, "First today.").await.unwrap();
+    e.tool(&t, "remember", json!({ "fact": "Second <script>alert(1)</script>", "about": "nas" })).await.unwrap();
+
+    let page = private_page(&e, "/journal").await;
+    assert!(!page.contains("<script"), "{page}");
+    let at = |text: &str| page.find(text).unwrap_or_else(|| panic!("{text}: {page}"));
+    assert!(at("Second &lt;script") < at("First today.") && at("First today.") < at("Older fact."), "newest first");
+    assert!(page.contains("href=\"/journal\" aria-current=\"page\""), "{page}");
+    assert!(page.contains("href=\"/note/journal/2001-02-03.md\"") && page.contains("nas"), "{page}");
+
+    let csrf = crate::pages::csrf(&e.app);
+    let version = crate::util::content_version(old);
+    let fixed = old.replace("Older fact.", "Corrected fact.");
+    let body = form(&[("csrf", &csrf), ("path", "journal/2001-02-03.md"), ("version", &version), ("content", &fixed)]);
+    assert_eq!(send(private_routes(e.app.clone()), post("/edit", FORM, body)).await.0, StatusCode::SEE_OTHER);
+    assert!(e.tool(&t, "search", json!({ "query": "corrected" })).await.unwrap().contains("Corrected fact."));
+    assert!(!e.tool(&t, "search", json!({ "query": "older" })).await.unwrap().contains("Older fact."));
 }

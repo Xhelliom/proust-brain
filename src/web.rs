@@ -21,6 +21,8 @@ const MAX_MOST_OPENED: usize = 20;
 const MAX_UNOPENED: usize = 50;
 /// Without an opening for this long, a note is listed as not opened for a long time.
 const UNOPENED_DAYS: u32 = 90;
+/// Lines shown on the journal page; older days are only linked.
+const MAX_JOURNAL_SHOWN: usize = 500;
 type Params = HashMap<String, String>;
 
 fn get<'a>(params: &'a Params, key: &str) -> &'a str {
@@ -144,10 +146,12 @@ pub async fn show(State(app): State<Arc<App>>, headers: HeaderMap, Path(path): P
         // Counting waits on the disk: not while the notes are locked.
         let rendered = render(&index, notes::body(&text));
         drop(index);
-        if let Some(seen) = app.stats.of(&path) {
-            body += &usage_line(seen);
+        if !notes::is_journal(&path) {
+            if let Some(seen) = app.stats.of(&path) {
+                body += &usage_line(seen);
+            }
+            app.stats.record(&path, stats::OWNER);
         }
-        app.stats.record(&path, stats::OWNER);
         if !meta.is_empty() {
             body += &format!("<table class=\"meta\">{meta}</table>");
         }
@@ -156,6 +160,48 @@ pub async fn show(State(app): State<Arc<App>>, headers: HeaderMap, Path(path): P
             body += &format!("<h2>Relations</h2><ul>{relations}</ul>");
         }
         Ok(page(StatusCode::OK, &path, &body))
+    })
+    .await
+}
+
+/// What agents recorded, newest first: a day's title opens its file, to fix or remove a line.
+pub async fn journal(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    owner_only(app, headers, move |app| {
+        let mut body = "<p>Facts recorded by agents, not yet sorted into the notes. Times are UTC.</p>".to_string();
+        let days = app.vault.journal_days();
+        if days.is_empty() {
+            body += "<p>Nothing recorded yet.</p>";
+        }
+        let title = |path: &str| path.trim_start_matches("journal/").trim_end_matches(".md").to_string();
+        let mut shown = 0;
+        let mut older = String::new();
+        for path in days {
+            let anchor = format!("<a href=\"/note/{}\">{}</a>", encode(&path), html(&title(&path)));
+            if shown >= MAX_JOURNAL_SHOWN {
+                older += &format!("<li>{anchor}</li>");
+                continue;
+            }
+            let text = app.vault.read(&path)?.unwrap_or_default();
+            let rows: Vec<String> = text
+                .lines()
+                .rev()
+                .filter_map(|line| line.strip_prefix("- ").map(|rest| (line, rest)))
+                .map(|(line, rest)| match notes::journal_entry(line) {
+                    Some([time, name, about, fact]) => {
+                        let about = if about == "-" { String::new() } else { format!(" · {}", html(about)) };
+                        format!("<li>{}<br><span>{} · {}{about}</span></li>", html(fact), html(time), html(name))
+                    }
+                    // Changed by hand: shown as it is.
+                    None => format!("<li>{}</li>", html(rest)),
+                })
+                .collect();
+            shown += rows.len();
+            body += &format!("<h2>{anchor}</h2><ul class=\"notes\">{}</ul>", rows.concat());
+        }
+        if !older.is_empty() {
+            body += &format!("<h2>Older days</h2><ul>{older}</ul>");
+        }
+        Ok(page(StatusCode::OK, "Journal", &body))
     })
     .await
 }
@@ -290,7 +336,7 @@ pub async fn delete_form(State(app): State<Arc<App>>, headers: HeaderMap, Query(
     owner_only(app, headers, move |app| {
         let path = notes::check_path(get(&params, "path"))?;
         if !notes::is_content(&path) {
-            return Err(format!("{path} is a rules file, a template or the index: it cannot be deleted."));
+            return Err(format!("{path} is a rules file, a template, part of the journal or the index: it cannot be deleted."));
         }
         let Some(text) = app.vault.read(&path)? else {
             return Ok(message(StatusCode::NOT_FOUND, "This note does not exist."));
