@@ -349,7 +349,7 @@ async fn delete_refusals() {
     assert!(e.tool(&t, "list", json!({})).await.unwrap().contains("a.md"));
     let (_, v) = e.rpc(&t, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).await;
     let names: Vec<&str> = v["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["search", "list", "read", "related", "edit", "write", "remember"]);
+    assert_eq!(names, ["search", "list", "read", "unsorted", "related", "edit", "write", "remember", "settle"]);
 
     assert_eq!(e.app.vault.read("a.md").unwrap().unwrap(), "keep\n");
     assert_eq!(e.git(&["rev-list", "--count", "HEAD"]), commits);
@@ -531,7 +531,7 @@ async fn mcp_protocol() {
     let (_, v) = e.rpc(&t, json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-06-18" } })).await;
     assert_eq!(v["result"]["protocolVersion"], "2025-06-18");
     let (_, v) = e.rpc(&t, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).await;
-    assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 7);
+    assert_eq!(v["result"]["tools"].as_array().unwrap().len(), 9);
     let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "list", "arguments": {},
         "_meta": { "io.modelcontextprotocol/protocolVersion": "2026-07-28" } } });
     let modern = |name: &str| Request::post("/mcp").header("authorization", format!("Bearer {t}")).header("mcp-protocol-version", "2026-07-28")
@@ -1683,4 +1683,312 @@ async fn the_owner_reads_and_fixes_the_journal() {
     assert_eq!(send(private_routes(e.app.clone()), post("/edit", FORM, body)).await.0, StatusCode::SEE_OTHER);
     assert!(e.tool(&t, "search", json!({ "query": "corrected" })).await.unwrap().contains("Corrected fact."));
     assert!(!e.tool(&t, "search", json!({ "query": "older" })).await.unwrap().contains("Older fact."));
+}
+
+/// Two past days and one line of today.
+async fn waiting_journal(e: &Env, token: &str) {
+    for (day, text) in [
+        ("2001-02-03", "# 2001-02-03\n\n- 09:00 UTC | test | nas | Older fact.\n- 11:00 UTC | test | - | Later that day.\n"),
+        ("2001-02-04", "# 2001-02-04\n\n- 08:00 UTC | test | - | Next day.\n"),
+    ] {
+        e.app.vault.write(&format!("journal/{day}.md"), "test (agent)", "seed", |_| Ok(text.into())).unwrap();
+    }
+    remember(e, token, "Fact of today.").await.unwrap();
+}
+
+/// (identifier, rest of the line) of what `unsorted` shows.
+async fn waiting(e: &Env, token: &str, args: Value) -> Vec<(String, String)> {
+    let out = e.tool(token, "unsorted", args).await.unwrap();
+    out.lines().filter_map(|l| l.strip_prefix("- ")?.split_once(" | ").map(|(a, b)| (a.to_string(), b.to_string()))).collect()
+}
+
+async fn id_of(e: &Env, token: &str, fact: &str) -> String {
+    let all = waiting(e, token, json!({ "limit": 100 })).await;
+    all.iter().find(|(_, rest)| rest.ends_with(fact)).unwrap_or_else(|| panic!("{fact}: {all:?}")).0.clone()
+}
+
+async fn settle(e: &Env, token: &str, lines: Value) -> Result<String, String> {
+    e.tool(token, "settle", json!({ "lines": lines })).await
+}
+
+fn commits(e: &Env) -> u32 {
+    e.git(&["rev-list", "--count", "HEAD"]).trim().parse().unwrap()
+}
+
+fn day_text(e: &Env, day: &str) -> Option<String> {
+    e.app.vault.read(&format!("journal/{day}.md")).unwrap()
+}
+
+#[tokio::test]
+async fn unsorted_lists_the_waiting_lines_oldest_first_in_pages() {
+    let e = env();
+    let t = e.token();
+    let reader = e.app.store.create_manual("reader".into(), false).unwrap();
+    assert!(e.tool(&reader, "unsorted", json!({})).await.unwrap().contains("Nothing waiting"));
+    waiting_journal(&e, &t).await;
+    let before = commits(&e);
+    let all = waiting(&e, &reader, json!({})).await;
+    let facts: Vec<&str> = all.iter().map(|(_, rest)| rest.rsplit(" | ").next().unwrap()).collect();
+    assert_eq!(facts, ["Older fact.", "Later that day.", "Next day.", "Fact of today."]);
+    assert!(all[0].0.starts_with("2001-02-03.") && all[0].1 == "09:00 UTC | test | nas | Older fact.", "{all:?}");
+
+    let first = e.tool(&reader, "unsorted", json!({ "limit": 3 })).await.unwrap();
+    assert!(first.contains(&format!("after=\"{}\"", all[2].0)), "{first}");
+    let rest = waiting(&e, &reader, json!({ "limit": 3, "after": all[2].0 })).await;
+    assert_eq!(rest, all[3..]);
+    // Identifiers stay when other lines come and go, and a settled one still marks the place.
+    settle(&e, &t, json!([{ "id": all[1].0, "outcome": "dropped", "reason": "Invented." }])).await.unwrap();
+    assert_eq!(waiting(&e, &t, json!({ "after": all[1].0 })).await, all[2..]);
+    assert_eq!(commits(&e), before + 1);
+
+    // A full day takes several calls, and none is lost between them.
+    let lines: String = (0..200).map(|i| format!("- 10:00 UTC | test | - | Seeded {i}.\n")).collect();
+    e.app.vault.write("journal/2001-03-01.md", "test (agent)", "seed", |_| Ok(format!("# Day\n\n{lines}"))).unwrap();
+    let (mut seen, mut after) = (std::collections::HashSet::new(), String::new());
+    loop {
+        let page = waiting(&e, &t, json!({ "after": after })).await;
+        assert!(page.len() <= 50);
+        let Some((last, _)) = page.last() else { break };
+        after = last.clone();
+        seen.extend(page.into_iter().map(|(id, _)| id));
+    }
+    assert_eq!(seen.len(), 203);
+}
+
+#[tokio::test]
+async fn settle_records_every_outcome_of_a_mixed_batch_in_one_commit() {
+    let e = env();
+    let t = e.token();
+    e.create(&t, "machines/nas.md", "# NAS").await.unwrap();
+    waiting_journal(&e, &t).await;
+    let older = id_of(&e, &t, "Older fact.").await;
+    let later = id_of(&e, &t, "Later that day.").await;
+    let next = id_of(&e, &t, "Next day.").await;
+    let today = id_of(&e, &t, "Fact of today.").await;
+    let before = commits(&e);
+    let done = settle(&e, &t, json!([
+        { "id": older, "outcome": "kept", "note": "machines/nas.md" },
+        { "id": later, "outcome": "dropped", "reason": "A passing detail." },
+        { "id": "2001-02-03.0900.0000000000000000", "outcome": "dropped", "reason": "Unknown." },
+        { "id": next, "outcome": "kept", "note": "machines/ghost.md" },
+        { "id": next, "outcome": "kept", "note": "AGENTS.md" },
+        { "id": next, "outcome": "dropped" },
+        { "id": next, "outcome": "doubt" },
+        { "id": next, "outcome": "forgotten" },
+        { "id": today, "outcome": "doubt", "question": "Which disk is it?" },
+    ])).await.unwrap();
+    for said in ["1 kept, 1 dropped, 1 in doubt", "unknown or already settled", "machines/ghost.md does not exist", "AGENTS.md is not a note", "reason", "question", "forgotten"] {
+        assert!(done.contains(said), "{said}: {done}");
+    }
+    assert_eq!(commits(&e), before + 1);
+    let message = e.git(&["log", "-1", "--format=%B"]);
+    assert!(message.contains("kept | machines/nas.md | 2001-02-03 | - 09:00 UTC | test | nas | Older fact."), "{message}");
+    assert!(message.contains("dropped | A passing detail. | 2001-02-03 | - 11:00 UTC | test | - | Later that day."), "{message}");
+    assert!(message.contains("doubt | Which disk is it? | "), "{message}");
+    assert_eq!(e.git(&["log", "-1", "--format=%an"]), "test (agent)\n");
+
+    // The emptied past day is gone from the disk, not from the history; the others stay.
+    assert!(!e.dir.join("notes/journal/2001-02-03.md").exists());
+    assert!(e.git(&["show", "HEAD~1:journal/2001-02-03.md"]).contains("Older fact."));
+    assert!(day_text(&e, "2001-02-04").unwrap().contains("Next day."));
+    assert!(journal(&e)[0].ends_with("Fact of today."));
+    assert_eq!(e.git(&["status", "--porcelain"]), "");
+    assert!(!e.tool(&t, "search", json!({ "query": "older" })).await.unwrap().contains("Older fact."));
+
+    let again = settle(&e, &t, json!([{ "id": older, "outcome": "dropped", "reason": "Twice." }])).await;
+    assert!(again.unwrap_err().contains("unknown or already settled"));
+    assert_eq!(commits(&e), before + 1);
+    for args in [json!({}), json!({ "lines": [] }), json!({ "lines": "x" }), json!({ "lines": vec![json!({}); 101] })] {
+        assert!(e.tool(&t, "settle", args.clone()).await.is_err(), "{args}");
+    }
+}
+
+#[tokio::test]
+async fn a_line_in_doubt_stays_with_its_question_until_settled() {
+    let e = env();
+    let t = e.token();
+    remember(&e, &t, "Uncertain fact.").await.unwrap();
+    let id = id_of(&e, &t, "Uncertain fact.").await;
+    let ask = |q: &str| json!([{ "id": id, "outcome": "doubt", "question": q }]);
+    settle(&e, &t, ask("Is it still true?")).await.unwrap();
+    let before = commits(&e);
+    settle(&e, &t, ask("Is it still true?")).await.unwrap();
+    assert_eq!(commits(&e), before, "same question: nothing written");
+    settle(&e, &t, ask("Which machine?")).await.unwrap();
+    let text = day_text(&e, &date(now())).unwrap();
+    assert!(text.contains("Uncertain fact.\n  - Question: Which machine?\n") && !text.contains("still true"), "{text}");
+    let listed = e.tool(&t, "unsorted", json!({})).await.unwrap();
+    assert!(listed.contains("in doubt: Which machine?") && listed.contains(&id), "{listed}");
+    // The question is not a fact: it is neither counted nor searched, and the fact is still written once.
+    assert!(remember(&e, &t, "Uncertain fact.").await.unwrap().contains("Already"));
+    assert!(!e.tool(&t, "search", json!({ "query": "machine" })).await.unwrap().contains("Which machine"));
+    settle(&e, &t, json!([{ "id": id, "outcome": "dropped", "reason": "Answered." }])).await.unwrap();
+    assert!(!day_text(&e, &date(now())).unwrap().contains("Question"));
+}
+
+#[tokio::test]
+async fn a_line_added_during_sorting_is_not_lost() {
+    let e = env();
+    let t = e.token();
+    remember(&e, &t, "Seen by the sorter.").await.unwrap();
+    let id = id_of(&e, &t, "Seen by the sorter.").await;
+    remember(&e, &t, "Added meanwhile.").await.unwrap();
+    settle(&e, &t, json!([{ "id": id, "outcome": "dropped", "reason": "Invented." }])).await.unwrap();
+    let lines = journal(&e);
+    assert!(lines.len() == 1 && lines[0].ends_with("Added meanwhile."), "{lines:?}");
+
+    // Same while both happen at once.
+    let ids: Vec<String> = (0..10).map(|i| format!("Before {i}.")).collect();
+    for fact in &ids {
+        remember(&e, &t, fact).await.unwrap();
+    }
+    let batch: Vec<Value> = waiting(&e, &t, json!({})).await.into_iter().filter(|(_, l)| l.contains("Before "))
+        .map(|(id, _)| json!({ "id": id, "outcome": "dropped", "reason": "Invented." })).collect();
+    let mut calls = JoinSet::new();
+    for i in 0..10 {
+        let (app, token, dir, batch) = (e.app.clone(), t.clone(), e.dir.clone(), batch[i].clone());
+        calls.spawn(async move {
+            let other = std::mem::ManuallyDrop::new(Env { app, dir });
+            remember(&other, &token, &format!("During {i}.")).await.unwrap();
+            settle(&other, &token, json!([batch])).await.unwrap();
+        });
+    }
+    while let Some(done) = calls.join_next().await {
+        done.unwrap();
+    }
+    assert_eq!(journal(&e).len(), 11);
+}
+
+#[tokio::test]
+async fn a_line_edited_by_hand_is_kept_in_the_history_before_it_leaves() {
+    let e = env();
+    let t = e.token();
+    remember(&e, &t, "First.").await.unwrap();
+    let path = e.dir.join("notes").join(today_journal());
+    let text = fs::read_to_string(&path).unwrap() + "- Noted by hand, never committed.\n  and continued.\n";
+    fs::write(&path, text).unwrap();
+    let id = id_of(&e, &t, "Noted by hand, never committed.").await;
+    settle(&e, &t, json!([{ "id": id, "outcome": "dropped", "reason": "Invented." }])).await.unwrap();
+    let kept = day_text(&e, &date(now())).unwrap();
+    assert!(kept.contains("First.") && !kept.contains("by hand") && !kept.contains("continued"), "{kept}");
+    assert!(e.git(&["show", &format!("HEAD~1:{}", today_journal())]).contains("and continued."));
+}
+
+#[tokio::test]
+async fn a_reason_or_question_cannot_forge_a_line_or_carry_a_secret() {
+    let e = env();
+    let t = e.token();
+    remember(&e, &t, "Invented fact.").await.unwrap();
+    remember(&e, &t, "Another fact.").await.unwrap();
+    let id = id_of(&e, &t, "Invented fact.").await;
+    let other = id_of(&e, &t, "Another fact.").await;
+    let forged = "Why?\n- 00:00 UTC | owner | - | forged\u{2028}kept | x.md | y\r  - Question: z";
+    settle(&e, &t, json!([{ "id": id, "outcome": "doubt", "question": forged }])).await.unwrap();
+    let text = day_text(&e, &date(now())).unwrap();
+    assert_eq!(text.lines().filter(|l| l.starts_with("- ")).count(), 2, "{text}");
+    assert_eq!(text.lines().filter(|l| l.starts_with("  - Question: ")).count(), 1, "{text}");
+    settle(&e, &t, json!([{ "id": other, "outcome": "dropped", "reason": forged }])).await.unwrap();
+    let message = e.git(&["log", "-1", "--format=%B"]);
+    assert_eq!(message.lines().filter(|l| l.starts_with("kept") || l.starts_with("- ")).count(), 0, "{message}");
+    assert_eq!(message.lines().filter(|l| l.starts_with("dropped | ")).count(), 1, "{message}");
+    let history = private_page(&e, "/journal").await;
+    assert!(!history.contains("kept in"), "{history}");
+
+    let before = commits(&e);
+    for secret in secret_samples() {
+        for line in [json!({ "id": id, "outcome": "dropped", "reason": secret }), json!({ "id": id, "outcome": "doubt", "question": secret })] {
+            assert!(settle(&e, &t, json!([line])).await.is_err_and(|m| m.contains("secret")), "{secret}");
+        }
+    }
+    let long = settle(&e, &t, json!([{ "id": id, "outcome": "dropped", "reason": "é".repeat(201) }])).await;
+    assert!(long.is_err_and(|m| m.contains("Too long")));
+    assert_eq!(commits(&e), before);
+}
+
+#[tokio::test]
+async fn only_writers_can_settle_and_are_told_when() {
+    let e = env();
+    let t = e.token();
+    let reader = e.app.store.create_manual("reader".into(), false).unwrap();
+    remember(&e, &t, "Invented fact.").await.unwrap();
+    let id = id_of(&e, &t, "Invented fact.").await;
+    let refused = settle(&e, &reader, json!([{ "id": id, "outcome": "dropped", "reason": "No." }])).await;
+    assert!(refused.unwrap_err().contains("read-only"));
+    assert_eq!(journal(&e).len(), 1);
+    for (token, can_write) in [(&t, true), (&reader, false)] {
+        let (_, v) = e.rpc(token, json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" })).await;
+        let tools = v["result"]["tools"].as_array().unwrap().clone();
+        let tool = |name: &str| tools.iter().find(|t| t["name"] == name);
+        assert_eq!(tool("unsorted").unwrap()["annotations"]["readOnlyHint"], true);
+        assert_eq!(tool("settle").is_some(), can_write);
+        let initialize = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} });
+        let (_, v) = e.rpc(token, initialize).await;
+        let sent = v["result"]["instructions"].as_str().unwrap();
+        assert_eq!(sent.contains("Call settle only when the user asks you to sort the journal."), can_write, "{sent}");
+    }
+}
+
+#[tokio::test]
+async fn openings_for_sorting_are_not_counted() {
+    let e = env();
+    let t = e.token();
+    e.create(&t, "machines/nas.md", "# NAS").await.unwrap();
+    let found = e.tool(&t, "read", json!({ "path": "machines/nas.md", "sorting": true })).await.unwrap();
+    assert!(found.contains("# NAS") && found.contains("version: "), "{found}");
+    assert!(opens(&e).is_empty());
+    e.tool(&t, "read", json!({ "path": "machines/nas.md", "sorting": false })).await.unwrap();
+    assert_eq!(opens(&e), [row("machines/nas.md", "test", 1)]);
+}
+
+#[tokio::test]
+async fn the_journal_page_shows_doubts_first_then_what_was_sorted() {
+    let e = env();
+    let t = e.token();
+    e.create(&t, "machines/nas.md", "# NAS").await.unwrap();
+    waiting_journal(&e, &t).await;
+    let older = id_of(&e, &t, "Older fact.").await;
+    let later = id_of(&e, &t, "Later that day.").await;
+    let next = id_of(&e, &t, "Next day.").await;
+    let today = id_of(&e, &t, "Fact of today.").await;
+    settle(&e, &t, json!([
+        { "id": older, "outcome": "kept", "note": "machines/nas.md" },
+        { "id": later, "outcome": "dropped", "reason": "Said <twice>." },
+        { "id": next, "outcome": "doubt", "question": "Which <disk>?" },
+        { "id": today, "outcome": "doubt", "question": "Still true?" },
+    ])).await.unwrap();
+    // Sorted more than 30 days ago: left out.
+    let old = "journal: sorted 1 dropped\n\ndropped | Ancient. | 2000-01-01 | - 00:00 UTC | test | - | Ancient fact.";
+    let done = Command::new("git").args(["-c", "user.name=t", "-c", "user.email=t@invalid", "commit", "-q", "--allow-empty", "-m", old])
+        .env("GIT_COMMITTER_DATE", format!("{} +0000", now() - 40 * 86_400)).current_dir(e.dir.join("notes")).status().unwrap();
+    assert!(done.success());
+
+    let page = private_page(&e, "/journal").await;
+    let at = |text: &str| page.find(text).unwrap_or_else(|| panic!("{text}: {page}"));
+    assert!(at("In doubt") < at("Which &lt;disk&gt;?") && at("Still true?") < at("Sorted in the last 30 days"), "{page}");
+    assert!(at("Sorted in the last 30 days") < at("Older fact.") && at("Older fact.") > at("Still true?"));
+    assert!(page.contains("kept in <a href=\"/note/machines/nas.md\">") && page.contains("dropped: Said &lt;twice&gt;."), "{page}");
+    assert!(!page.contains("Ancient") && !page.contains("<script") && !page.contains("<twice>"), "{page}");
+    assert_eq!(page.matches("Which &lt;disk&gt;?").count(), 1);
+    assert!(page.contains(&format!("value=\"{next}\"")) && page.contains("value=\"drop\"") && page.contains("value=\"clear\""), "{page}");
+
+    let csrf = crate::pages::csrf(&e.app);
+    let press = |id: &str, action: &str, csrf: &str| post("/journal", FORM, form(&[("csrf", csrf), ("id", id), ("action", action)]));
+    let before = commits(&e);
+    for request in [press(&next, "drop", "bad"), Request::post("/journal").header("content-type", FORM).body(Body::empty()).unwrap()] {
+        assert_eq!(send(private_routes(e.app.clone()), request).await.0, StatusCode::FORBIDDEN);
+    }
+    assert_eq!(send(public_routes(e.app.clone()), press(&next, "drop", &csrf)).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(send(private_routes(e.app.clone()), press(&next, "nothing", &csrf)).await.0, StatusCode::BAD_REQUEST);
+    assert_eq!(commits(&e), before);
+
+    let (status, r, _) = send(private_routes(e.app.clone()), press(&today, "clear", &csrf)).await;
+    assert_eq!((status, r.headers()[header::LOCATION].to_str().unwrap()), (StatusCode::SEE_OTHER, "/journal"));
+    let text = day_text(&e, &date(now())).unwrap();
+    assert!(text.contains("Fact of today.") && !text.contains("Question"), "{text}");
+    assert_eq!(send(private_routes(e.app.clone()), press(&next, "drop", &csrf)).await.0, StatusCode::SEE_OTHER);
+    assert!(day_text(&e, "2001-02-04").is_none());
+    assert_eq!(e.git(&["log", "-1", "--format=%an"]), "moi (web)\n");
+    assert_eq!(send(private_routes(e.app.clone()), press(&next, "drop", &csrf)).await.0, StatusCode::BAD_REQUEST);
+    let page = private_page(&e, "/journal").await;
+    assert!(!page.contains("In doubt") && page.contains("dropped: by the owner"), "{page}");
 }
