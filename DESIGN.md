@@ -10,6 +10,7 @@
 | Search and graph | SQLite (FTS5), rebuilt at every startup | Thousands of notes without another service |
 | Relations | Written in the notes' front matter | Exact, no LLM or extraction |
 | Journal | One line per fact in `journal/YYYY-MM-DD.md`, written by the server, searched apart from the notes | Agents record without asking, and nothing unsorted reaches the notes |
+| Sorting the journal | `unsorted` and `settle`; the agent decides, the server only records | No AI in the server, and the history keeps every line and its outcome |
 | Importance | Optional `high`, `normal` or `low` in the front matter | How slowly an unread note should fade, for a later step; nothing fades yet |
 | Usage statistics | Daily totals per note and reader in their own SQLite file, `stats.db` | Facts for ranking later; `index.db` is rebuilt at every startup and would lose them |
 | Language | Rust | Always-on service: RAM matters |
@@ -34,7 +35,7 @@ Human ── auth proxy ──► port 8081: everything else (/, /note, /journal
 |---|---|
 | `main.rs` | Configuration, routes and connections for both ports |
 | `mcp.rs` | MCP protocol: 2026-07-28 and the `initialize` versions |
-| `tools.rs` | `search`, `list`, `read`, `related`, `edit`, `write`, `remember` |
+| `tools.rs` | `search`, `list`, `read`, `related`, `edit`, `write`, `remember`, `unsorted`, `settle` |
 | `vault.rs` | Files and commits |
 | `index.rs` | Full-text search and graph |
 | `stats.rs` | How often notes are opened |
@@ -54,6 +55,18 @@ read and correct, and search results marked as unsorted.
 
 Journal lines have their own search table, so they never rank among the notes or join the graph.
 The cap (200 lines a day, within the size limit of a note) bounds a runaway agent.
+
+A line's identifier is its day, its time and a hash of its text: nothing extra is written in the file,
+it survives the removal of other lines and a restart, and identifiers sort oldest first, so the last
+one of a page still marks the place after it has been settled. Editing a line by hand gives it a new
+one. Identical copies of a line share it and are settled together.
+
+A doubt is an indented `  - Question:` item under its line, which keeps it out of the counts and the
+search. `settle` reads and rewrites the days under the same lock as `remember`, in one commit. A file
+changed by hand on the volume is committed first. The commit subject starts with `journal: sorted`, and
+each body line is `outcome | note, reason or question | day | original line`: the web page reads the
+history back from these, so there is no other record to keep in step. Reasons and questions are
+flattened to one line, without `|`.
 
 ## Usage statistics
 
@@ -84,6 +97,7 @@ owner is stored as an empty name, which no connection can have.
 - Agents cannot write `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` or `README.md` (in any folder), nor `templates/`.
 - `index.md` is generated, it is not a file.
 - Only the server writes journal lines for agents: keep `journal/` closed to `edit` and `write`.
+- A journal line leaves through `sort` only, which records it in the commit message.
 - Only the owner deletes, in the web interface; agents archive. There is no MCP tool for it.
 - An unknown token must not cause any disk write.
 
@@ -99,6 +113,8 @@ Verified:
 - A model in Claude Code calls the tools and finds notes with them.
 - OpenCode runs all six tools, from scripted calls rather than a model's choice.
 - A read-only token cannot write.
+- A model in Claude Code sorts an invented journal of 25 lines with [docs/sorting.md](docs/sorting.md)
+  (2026-12-29); a second run changes nothing.
 - OpenCode renews an invalid access token by itself; a revoked connection gets 401.
 - With the README's nginx example and a stub authentication service, `/healthz` answers on port 8080
   and a client-supplied identity header is replaced.

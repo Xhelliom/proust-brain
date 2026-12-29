@@ -5,8 +5,8 @@ use crate::{
     notes::{self, Note},
     pages::{check_form, check_user, csrf, message, page},
     stats::{self, Figures, RECENT_DAYS},
-    tools,
-    util::{content_version, date, html},
+    tools::{self, Outcome},
+    util::{content_version, date, html, now},
 };
 use axum::{
     extract::{Form, Path, Query, State},
@@ -23,6 +23,8 @@ const MAX_UNOPENED: usize = 50;
 const UNOPENED_DAYS: u32 = 90;
 /// Lines shown on the journal page; older days are only linked.
 const MAX_JOURNAL_SHOWN: usize = 500;
+const SORTED_DAYS: u32 = 30;
+const MAX_SORTED_SHOWN: usize = 500;
 type Params = HashMap<String, String>;
 
 fn get<'a>(params: &'a Params, key: &str) -> &'a str {
@@ -164,7 +166,44 @@ pub async fn show(State(app): State<Arc<App>>, headers: HeaderMap, Path(path): P
     .await
 }
 
-/// What agents recorded, newest first: a day's title opens its file, to fix or remove a line.
+/// One journal line as a list item's content.
+fn fact(line: &str) -> String {
+    match notes::journal_entry(line) {
+        Some([time, name, about, fact]) => {
+            let about = if about == "-" { String::new() } else { format!(" · {}", html(about)) };
+            format!("{}<br><span>{} · {}{about}</span>", html(fact), html(time), html(name))
+        }
+        // Changed by hand: shown as it is.
+        None => html(line.strip_prefix("- ").unwrap_or(line)),
+    }
+}
+
+/// What left the journal lately, from the history: newest first.
+fn sorted(app: &App) -> Result<String, String> {
+    let mut rows = Vec::new();
+    for (time, author, message) in app.vault.sorts_since(now().saturating_sub(u64::from(SORTED_DAYS) * 86_400))? {
+        for entry in message.lines().skip(1) {
+            let mut parts = entry.splitn(4, " | ");
+            let (Some(what), Some(detail), Some(day), Some(line)) = (parts.next(), parts.next(), parts.next(), parts.next()) else { continue };
+            let what = match what {
+                "kept" => format!("kept in {}", link(detail)),
+                "dropped" => format!("dropped: {}", html(detail)),
+                // A doubt is shown with its line, which is still there.
+                _ => continue,
+            };
+            rows.push(format!("<li>{}<br><span>Recorded {} · {what} · {}, {}</span></li>", fact(line), html(day), date(time), html(&author)));
+        }
+    }
+    if rows.is_empty() {
+        return Ok(String::new());
+    }
+    let more = if rows.len() > MAX_SORTED_SHOWN { "<p>… and more, in the Git history.</p>" } else { "" };
+    rows.truncate(MAX_SORTED_SHOWN);
+    Ok(format!("<h2>Sorted in the last {SORTED_DAYS} days</h2><ul class=\"notes\">{}</ul>{more}", rows.concat()))
+}
+
+/// Lines in doubt, then what agents recorded, newest first, then what was sorted.
+/// A day's title opens its file, to fix or remove a line.
 pub async fn journal(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
     owner_only(app, headers, move |app| {
         let mut body = "<p>Facts recorded by agents, not yet sorted into the notes. Times are UTC.</p>".to_string();
@@ -172,36 +211,68 @@ pub async fn journal(State(app): State<Arc<App>>, headers: HeaderMap) -> Respons
         if days.is_empty() {
             body += "<p>Nothing recorded yet.</p>";
         }
-        let title = |path: &str| path.trim_start_matches("journal/").trim_end_matches(".md").to_string();
+        let token = csrf(app);
         let mut shown = 0;
-        let mut older = String::new();
+        let (mut doubts, mut recorded, mut older) = (String::new(), String::new(), String::new());
         for path in days {
-            let anchor = format!("<a href=\"/note/{}\">{}</a>", encode(&path), html(&title(&path)));
+            let anchor = format!("<a href=\"/note/{}\">{}</a>", encode(&path), html(notes::day_of(&path)));
+            let text = app.vault.read(&path)?.unwrap_or_default();
+            let mut rows = Vec::new();
+            for w in notes::journal_waiting(&path, &text).into_iter().rev() {
+                let Some(question) = w.question else {
+                    rows.push(format!("<li>{}</li>", fact(w.line)));
+                    continue;
+                };
+                doubts += &format!(
+                    "<li>{}<br><span>Recorded {anchor}</span><br><strong>{}</strong>\
+                     <form method=\"post\" action=\"/journal\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\">\
+                     <input type=\"hidden\" name=\"id\" value=\"{}\"><p class=\"actions\">\
+                     <button name=\"action\" value=\"clear\" class=\"secondary\">Clear the doubt</button>\
+                     <button name=\"action\" value=\"drop\" class=\"danger\">Drop the line</button></p></form></li>",
+                    fact(w.line),
+                    html(question),
+                    html(&w.id),
+                );
+            }
+            if rows.is_empty() {
+                continue;
+            }
             if shown >= MAX_JOURNAL_SHOWN {
                 older += &format!("<li>{anchor}</li>");
                 continue;
             }
-            let text = app.vault.read(&path)?.unwrap_or_default();
-            let rows: Vec<String> = text
-                .lines()
-                .rev()
-                .filter_map(|line| line.strip_prefix("- ").map(|rest| (line, rest)))
-                .map(|(line, rest)| match notes::journal_entry(line) {
-                    Some([time, name, about, fact]) => {
-                        let about = if about == "-" { String::new() } else { format!(" · {}", html(about)) };
-                        format!("<li>{}<br><span>{} · {}{about}</span></li>", html(fact), html(time), html(name))
-                    }
-                    // Changed by hand: shown as it is.
-                    None => format!("<li>{}</li>", html(rest)),
-                })
-                .collect();
             shown += rows.len();
-            body += &format!("<h2>{anchor}</h2><ul class=\"notes\">{}</ul>", rows.concat());
+            recorded += &format!("<h2>{anchor}</h2><ul class=\"notes\">{}</ul>", rows.concat());
         }
+        if !doubts.is_empty() {
+            body += &format!("<h2>In doubt</h2><ul class=\"notes\">{doubts}</ul>");
+        }
+        body += &recorded;
         if !older.is_empty() {
             body += &format!("<h2>Older days</h2><ul>{older}</ul>");
         }
+        body += &sorted(app)?;
         Ok(page(StatusCode::OK, "Journal", &body))
+    })
+    .await
+}
+
+/// The owner drops a line in doubt, or lifts the doubt.
+pub async fn sort_line(State(app): State<Arc<App>>, headers: HeaderMap, Form(form): Form<Params>) -> Response {
+    if let Err(r) = check_form(&app, &headers, &form) {
+        return r;
+    }
+    owner_only(app, headers, move |app| {
+        let outcome = match get(&form, "action") {
+            "drop" => Outcome::Dropped("by the owner".into()),
+            "clear" => Outcome::Clear,
+            _ => return Err("Unknown action.".into()),
+        };
+        let done = tools::sort(app, &format!("{} (web)", app.owner), &[(get(&form, "id").into(), Ok(outcome))])?;
+        if done.iter().any(Result::is_err) {
+            return Err("This line is no longer in the journal: reload the page.".into());
+        }
+        Ok((StatusCode::SEE_OTHER, [(header::LOCATION, "/journal")]).into_response())
     })
     .await
 }
