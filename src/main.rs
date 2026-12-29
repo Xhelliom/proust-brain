@@ -128,7 +128,7 @@ fn private_routes(app: Arc<App>) -> Router {
         .route("/", get(web::home))
         .route("/note/{*path}", get(web::show))
         .route("/usage", get(web::usage))
-        .route("/journal", get(web::journal))
+        .route("/journal", get(web::journal).post(web::sort_line))
         .route("/edit", get(web::edit_form).post(web::save))
         .route("/delete", get(web::delete_form).post(web::delete))
         .route("/oauth/consent", get(pages::consent_form).post(pages::consent_decide))

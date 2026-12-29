@@ -11,8 +11,9 @@ One container, one volume, a few MB of RAM. No LLM and no database to install.
 
 ## What it does
 
-- **MCP tools**: `search`, `list`, `read`, `related`, `edit`, `write`, `remember`.
-- **Journal**: agents with write access record facts as they learn them, apart from your notes.
+- **MCP tools**: `search`, `list`, `read`, `related`, `edit`, `write`, `remember`, `unsorted`, `settle`.
+- **Journal**: agents with write access record facts as they learn them, apart from your notes, and sort them
+  into the notes when you ask.
 - **Graph**: relations are declared in the notes' front matter, and `related` follows them both ways.
   For example: "what depends on this machine?" Beyond the first level, it only chains `hosted_on` and
   `depends_on`.
@@ -59,7 +60,27 @@ same thing is written once a day, and a day holds 200 lines.
 The journal is not part of the notes. `search` shows its lines after the notes, marked as unsorted;
 `read` opens a day; `list`, `index.md` and the reports of isolated notes and missing links leave it
 out. The "Journal" page of the web interface shows it newest first; open a day there to correct or
-remove lines. Sorting it into the notes is not automated yet.
+remove lines.
+
+#### Sorting it into the notes
+
+Ask an agent with write access to "sort the journal". Nothing is sorted on its own: the server holds no
+AI, and the agent decides what becomes of each line.
+
+- `unsorted` lists the waiting lines of all days, oldest first, each with an identifier, 50 at a time
+  (100 at most). Read-only connections have it too.
+- `settle` gives an outcome to up to 100 of them: `kept`, with the note that now holds the fact, which
+  must exist; `dropped`, with a short reason; `doubt`, with a question for you.
+
+Kept and dropped lines leave the journal, in one Git commit per call whose message holds each line and
+its outcome, so nothing is lost. A line in doubt stays, with its question under it. An unknown or
+already settled identifier is reported and the others go through. A past day with no line left is
+removed from the disk, not from the history. Secret detection applies to reasons and questions.
+
+The "Journal" page shows the lines in doubt first, each with its question and two buttons, to drop the
+line or to clear the doubt. To answer a question, tell your agent. At the bottom, the page lists what
+was sorted in the last 30 days. An agent reading notes in order to sort passes `sorting` to `read`, so
+that these openings are not counted in the statistics.
 
 Agents cannot write or edit files under `journal/` otherwise. If you already had notes in a folder of
 that name, move them elsewhere: they are now treated as journal files.
@@ -70,7 +91,7 @@ An agent decides what to record, so read the journal now and then. To teach an e
 ### What is recorded
 
 To tell later which notes are really used, the server counts how often each one is opened: when an
-agent reads it with `read`, and when you open it in the web interface. Search results, lists,
+agent reads it with `read`, unless it says it reads for sorting, and when you open it in the web interface. Search results, lists,
 `related`, `index.md`, edit forms and refused or missing notes are not counted. Nothing is ranked yet.
 
 It stores one total per note, day and reader (the connection's name, or you), with the note's path:
@@ -361,7 +382,7 @@ as `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` or `~/.config/opencode/AGENTS.md`
   each port. It has no rate limiting and no per-client limit: the proxy provides them, as in the
   example. Do not expose port 8080 without it.
 - Secret detection is a safety net, not a guarantee: it looks for known formats in the content, the
-  file name and the change summary. Do not store passwords here. If one got in, see
+  file name, the change summary, and the reasons and questions given when sorting the journal. Do not store passwords here. If one got in, see
   [Purging a secret](#purging-a-secret).
 - Notes, their history, the index and the statistics are readable by the user running the server only. Existing
   volumes are tightened at startup.

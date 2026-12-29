@@ -1,6 +1,7 @@
 //! Markdown notes: allowed paths, simple YAML front matter, links, secret detection.
 use regex_lite::Regex;
-use std::{cmp::Reverse, collections::{BTreeMap, HashSet}, fs, path::Path, sync::OnceLock};
+use crate::util::content_version;
+use std::{cmp::Reverse, collections::{BTreeMap, HashSet}, fs, ops::Range, path::Path, sync::OnceLock};
 
 pub const MAX_NOTE_BYTES: usize = 256 * 1024;
 const MAX_PATH_CHARS: usize = 200;
@@ -13,6 +14,8 @@ const PROTECTED: [&str; 6] = ["agents.md", "agents.override.md", "claude.md", "c
 const TEMPLATES_DIR: &str = "templates/";
 /// Facts recorded by agents, one file a day, not yet sorted into the notes.
 const JOURNAL_DIR: &str = "journal/";
+/// Under a journal line in doubt. Indented, so that it never counts as a line of its own.
+const QUESTION: &str = "  - Question: ";
 /// Relation given to links in the text, as opposed to those in the front matter.
 const MENTION: &str = "mentions";
 /// A relation name is copied for every link under it: its length is bounded.
@@ -158,6 +161,70 @@ pub fn journal_line(time: u64, name: &str, about: &str, fact: &str) -> String {
 pub fn journal_entry(line: &str) -> Option<[&str; 4]> {
     let mut parts = line.strip_prefix("- ")?.splitn(4, " | ");
     Some([parts.next()?, parts.next()?, parts.next()?, parts.next()?])
+}
+
+/// The name of a journal file: its date, unless the owner added it by hand.
+pub fn day_of(path: &str) -> &str {
+    path.split_once('/').map_or(path, |(_, name)| name).trim_end_matches(".md")
+}
+
+/// A line of the journal that has not been sorted yet.
+pub struct Waiting<'a> {
+    /// Day, time and hash of the line: it does not change when other lines do, and sorts oldest first.
+    pub id: String,
+    pub line: &'a str,
+    /// Set for a line in doubt.
+    pub question: Option<&'a str>,
+    /// The lines of the file it takes: its own, then the indented ones under it.
+    pub lines: Range<usize>,
+}
+
+/// The waiting lines of a day, in the order of the file.
+pub fn journal_waiting<'a>(path: &str, text: &'a str) -> Vec<Waiting<'a>> {
+    let day = day_of(path);
+    let mut found: Vec<Waiting> = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        if line.starts_with("- ") {
+            let time = journal_entry(line)
+                .and_then(|[time, ..]| time.strip_suffix(" UTC")?.split_once(':'))
+                .map(|(h, m)| format!("{h}{m}"))
+                .filter(|t| t.len() == 4 && t.bytes().all(|b| b.is_ascii_digit()));
+            let id = format!("{day}.{}.{}", time.as_deref().unwrap_or("0000"), content_version(line));
+            found.push(Waiting { id, line, question: None, lines: i..i + 1 });
+        } else if let Some(last) = found.last_mut().filter(|w| w.lines.end == i && line.starts_with([' ', '\t']) && !line.trim().is_empty()) {
+            last.lines.end = i + 1;
+            last.question = last.question.or_else(|| line.strip_prefix(QUESTION));
+        }
+    }
+    found
+}
+
+/// The day with every copy of a line removed (`None`), or kept with this question or without one.
+pub fn journal_change(path: &str, text: &str, id: &str, keep: Option<Option<&str>>) -> String {
+    let all: Vec<&str> = text.split_inclusive('\n').collect();
+    let mut out = String::new();
+    let mut done = 0;
+    for w in journal_waiting(path, text).into_iter().filter(|w| w.id == id) {
+        out.extend(all[done..w.lines.start].iter().copied());
+        done = w.lines.end;
+        let Some(question) = keep else { continue };
+        for line in all[w.lines].iter().filter(|l| !l.starts_with(QUESTION)) {
+            out += line;
+            if !line.ends_with('\n') {
+                out.push('\n');
+            }
+        }
+        if let Some(question) = question {
+            out += &format!("{QUESTION}{question}\n");
+        }
+    }
+    out.extend(all[done..].iter().copied());
+    out
+}
+
+/// Nothing but the title is left.
+pub fn is_empty_day(text: &str) -> bool {
+    text.lines().all(|l| l.trim().is_empty() || l.starts_with('#'))
 }
 
 /// An actual note: not a rules file, a template, the journal or the index.

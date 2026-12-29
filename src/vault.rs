@@ -34,6 +34,14 @@ pub struct Written {
     pub changed: bool,
 }
 
+/// What a sort of the journal does: the days to replace (`None`: remove), the commit message,
+/// and what to tell the caller.
+pub struct Sorting<R> {
+    pub days: Vec<(String, Option<String>)>,
+    pub message: String,
+    pub result: R,
+}
+
 impl Vault {
     pub fn open(data: &Path) -> Result<Self, String> {
         let dir = data.join("notes");
@@ -109,6 +117,62 @@ impl Vault {
         Ok(Written { version, changed: true })
     }
 
+    /// Rewrites several days of the journal in one commit. `change` receives every day with its
+    /// content, oldest first, and a test for whether a note exists. Nothing is added meanwhile.
+    pub fn sort_journal<R>(&self, author: &str, change: impl FnOnce(&[(String, String)], &dyn Fn(&str) -> bool) -> Sorting<R>) -> Result<R, String> {
+        let mut index = self.lock();
+        let mut days = Vec::new();
+        for path in notes::journal_paths(&self.dir) {
+            if let Some(text) = notes::read_file(&self.dir, &path)? {
+                days.push((path, text));
+            }
+        }
+        let holds = |path: &str| matches!(notes::read_file(&self.dir, path), Ok(Some(_)));
+        let sorting = change(&days, &holds);
+        if sorting.days.is_empty() {
+            return Ok(sorting.result);
+        }
+        let paths: Vec<&str> = sorting.days.iter().map(|(path, _)| path.as_str()).collect();
+        let saved = sorting.days.iter().try_for_each(|(path, next)| {
+            self.record(path)?;
+            match next {
+                Some(text) => self.put_file(path, text),
+                None => fs::remove_file(self.dir.join(path)),
+            }
+            .map_err(|e| e.to_string())
+        });
+        let saved = saved.and_then(|()| self.git(&[&["add", "-f", "-A", "--"], &paths[..]].concat())).and_then(|_| self.commit(author, &sorting.message));
+        if let Err(e) = saved {
+            eprintln!("sorting rolled back: {e}");
+            for (path, text) in days.iter().filter(|(path, _)| paths.contains(&path.as_str())) {
+                self.undo(path, Some(text));
+            }
+            return Err(FAILED.into());
+        }
+        for (path, next) in &sorting.days {
+            // An empty content drops the day's lines from the search.
+            let updated = index.put(path, next.as_deref().unwrap_or(""));
+            self.repair(&mut index, updated);
+        }
+        Ok(sorting.result)
+    }
+
+    /// (time, author, message) of every sort of the journal since `time`, newest first.
+    pub fn sorts_since(&self, time: u64) -> Result<Vec<(u64, String, String)>, String> {
+        let _guard = self.lock();
+        let since = format!("--since-as-filter=@{time}");
+        let log = self.git(&["log", &since, "--grep=^journal: sorted ", "--format=%x01%ct%x00%an%x00%B"])?;
+        Ok(log
+            .split('\u{1}')
+            .filter_map(|commit| {
+                let mut parts = commit.splitn(3, '\0');
+                let (time, author, message) = (parts.next()?.parse().ok()?, parts.next()?, parts.next()?);
+                // The subject, not a line further down.
+                message.starts_with("journal: sorted ").then(|| (time, author.to_string(), message.to_string()))
+            })
+            .collect())
+    }
+
     /// Removes a note, provided it has not changed since `version`. Its content stays in the history.
     pub fn delete(&self, path: &str, author: &str, message: &str, version: &str) -> Result<(), String> {
         if !notes::is_content(path) {
@@ -138,7 +202,7 @@ impl Vault {
     fn record(&self, path: &str) -> Result<(), String> {
         self.git(&["add", "-f", "--", path])?;
         if !self.git(&["status", "--porcelain", "--", path])?.is_empty() {
-            self.commit("proust-brain", "Pick up a file before its deletion")?;
+            self.commit("proust-brain", "Pick up a file before changing it")?;
         }
         Ok(())
     }
@@ -181,11 +245,16 @@ impl Vault {
     }
 
     fn commit(&self, author: &str, message: &str) -> Result<String, String> {
-        self.git(&["commit", "-q", "--author", &format!("{author} <agent@proust-brain.invalid>"), "-m", message])
+        // The message goes through the input: a sort's is too long for an argument.
+        self.git_with(&["commit", "-q", "--author", &format!("{author} <agent@proust-brain.invalid>"), "-F", "-"], message)
     }
 
     fn git(&self, args: &[&str]) -> Result<String, String> {
-        let output = Command::new("git")
+        self.git_with(args, "")
+    }
+
+    fn git_with(&self, args: &[&str], input: &str) -> Result<String, String> {
+        let mut child = Command::new("git")
             .args(["--literal-pathspecs", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"])
             // The volume may belong to a different user than the container's.
             .args(["-c", "safe.directory=*", "-c", "gc.autoDetach=false"])
@@ -196,9 +265,14 @@ impl Vault {
             .env("LC_ALL", "C")
             .env("GIT_COMMITTER_NAME", "proust-brain")
             .env("GIT_COMMITTER_EMAIL", "server@proust-brain.invalid")
-            .stdin(Stdio::null())
-            .output()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .map_err(|e| format!("git not found: {e}"))?;
+        // Only `commit -F -` reads it, all of it before writing anything. Dropped to close it.
+        let sent = child.stdin.take().map_or(Ok(()), |mut pipe| pipe.write_all(input.as_bytes()));
+        let output = child.wait_with_output().and_then(|out| sent.map(|()| out)).map_err(|e| format!("git {}: {e}", args[0]))?;
         if output.status.success() {
             return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
         }
