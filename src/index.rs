@@ -16,6 +16,7 @@ CREATE INDEX names_note ON names (note);
 CREATE TABLE links (note INTEGER NOT NULL, relation TEXT NOT NULL, target TEXT NOT NULL, PRIMARY KEY (note, relation, target)) WITHOUT ROWID;
 CREATE INDEX links_target ON links (target);
 CREATE VIRTUAL TABLE fts USING fts5 (path, alias, summary, headings, body, content='', contentless_delete=1, tokenize='unicode61');
+CREATE VIRTUAL TABLE journal USING fts5 (path UNINDEXED, line UNINDEXED, text, tokenize='unicode61');
 ";
 /// Shared filters: ?1 folder, ?2 type, ?3 status, ?4 technology, ?5 importance.
 const FILTER: &str = "(?1 = '' OR substr(n.path, 1, length(?1)) = ?1)
@@ -98,7 +99,7 @@ impl Index {
 
     pub fn rebuild(&mut self, root: &Path) -> Result<(), String> {
         let tx = self.db.transaction().map_err(text)?;
-        tx.execute_batch("DELETE FROM notes; DELETE FROM fields; DELETE FROM names; DELETE FROM links; DELETE FROM fts;").map_err(text)?;
+        tx.execute_batch("DELETE FROM notes; DELETE FROM fields; DELETE FROM names; DELETE FROM links; DELETE FROM fts; DELETE FROM journal;").map_err(text)?;
         for path in notes::paths(root) {
             match notes::read_file(root, &path) {
                 Ok(Some(content)) => insert(&tx, &Note::new(&path, &content)).map_err(text)?,
@@ -106,16 +107,27 @@ impl Index {
                 Err(e) => eprintln!("note skipped: {e}"),
             }
         }
+        for path in notes::journal_paths(root) {
+            match notes::read_file(root, &path) {
+                Ok(Some(content)) => insert_journal(&tx, &path, &content).map_err(text)?,
+                Ok(None) => {}
+                Err(e) => eprintln!("journal skipped: {e}"),
+            }
+        }
         tx.commit().map_err(text)
     }
 
     pub fn put(&mut self, path: &str, content: &str) -> Result<(), String> {
-        if !notes::is_content(path) {
+        if !notes::is_content(path) && !notes::is_journal(path) {
             return Ok(());
         }
         let tx = self.db.transaction().map_err(text)?;
-        delete(&tx, path).map_err(text)?;
-        insert(&tx, &Note::new(path, content)).map_err(text)?;
+        if notes::is_journal(path) {
+            insert_journal(&tx, path, content).map_err(text)?;
+        } else {
+            delete(&tx, path).map_err(text)?;
+            insert(&tx, &Note::new(path, content)).map_err(text)?;
+        }
         tx.commit().map_err(text)
     }
 
@@ -146,6 +158,23 @@ impl Index {
         );
         let mut q = self.db.prepare_cached(&sql).map_err(text)?;
         q.query_map(params![folder, kind, status, stack, importance, expression, limit as i64], item).map_err(text)?.collect::<Result<_, _>>().map_err(text)
+    }
+
+    /// (day's file, line) of the journal, newest first; all words or, if `any_word` allows it, at least one.
+    pub fn search_journal(&self, query: &str, any_word: bool, limit: usize) -> Result<Vec<(String, String)>, String> {
+        let terms: Vec<String> = search_terms(query)?.iter().map(|t| format!("\"{t}\"*")).collect();
+        if terms.is_empty() {
+            return Ok(Vec::new());
+        }
+        let matching = |expression: String| -> Result<Vec<(String, String)>, String> {
+            let mut q = self
+                .db
+                .prepare_cached("SELECT path, line FROM journal WHERE journal MATCH ?1 ORDER BY path DESC, rowid DESC LIMIT ?2")
+                .map_err(text)?;
+            q.query_map(params![expression, limit as i64], |r| Ok((r.get(0)?, r.get(1)?))).map_err(text)?.collect::<Result<_, _>>().map_err(text)
+        };
+        let all = matching(terms.join(" AND "))?;
+        if all.is_empty() && any_word && terms.len() > 1 { matching(terms.join(" OR ")) } else { Ok(all) }
     }
 
     /// Sorted by path, archived notes last.
@@ -250,6 +279,17 @@ fn delete(db: &Connection, path: &str) -> rusqlite::Result<()> {
         "DELETE FROM notes WHERE path = ?1",
     ] {
         db.execute(sql, [path])?;
+    }
+    Ok(())
+}
+
+/// Replaces what was indexed for this day; only list items are facts. Only what a line is about and
+/// its fact are searched, not the time or the connection's name; a line changed by hand, whole.
+fn insert_journal(db: &Connection, path: &str, content: &str) -> rusqlite::Result<()> {
+    db.execute("DELETE FROM journal WHERE path = ?1", [path])?;
+    for line in content.lines().filter(|l| l.starts_with("- ")) {
+        let searched = notes::journal_entry(line).map_or_else(|| line.to_string(), |[_, _, about, fact]| format!("{about} {fact}"));
+        db.prepare_cached("INSERT INTO journal (path, line, text) VALUES (?1, ?2, ?3)")?.execute(params![path, line, fold(&searched)])?;
     }
     Ok(())
 }

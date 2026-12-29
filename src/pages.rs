@@ -51,17 +51,19 @@ pub fn page(status: StatusCode, title: &str, body: &str) -> Response {
         (header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"),
     ];
     // The section the page belongs to; `page` when it is the one the link opens.
-    let (notes, agents, usage) = match title {
-        "Notes" => (" aria-current=\"page\"", "", ""),
-        "Connected agents" => ("", " aria-current=\"page\"", ""),
-        "Connect an agent" => ("", " aria-current=\"true\"", ""),
-        "Usage" => ("", "", " aria-current=\"page\""),
-        "Proust Brain" => ("", "", ""),
-        _ => (" aria-current=\"true\"", "", ""),
+    let (notes, journal, agents, usage) = match title {
+        "Notes" => (" aria-current=\"page\"", "", "", ""),
+        "Journal" => ("", " aria-current=\"page\"", "", ""),
+        t if crate::notes::is_journal(t) => ("", " aria-current=\"true\"", "", ""),
+        "Connected agents" => ("", "", " aria-current=\"page\"", ""),
+        "Connect an agent" => ("", "", " aria-current=\"true\"", ""),
+        "Usage" => ("", "", "", " aria-current=\"page\""),
+        "Proust Brain" => ("", "", "", ""),
+        _ => (" aria-current=\"true\"", "", "", ""),
     };
     let doc = format!(
         "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">\
-         <title>{0}</title><style>{CSS}</style><header><nav aria-label=\"Main\"><a href=\"/\"{notes}>Notes</a><a href=\"/agents\"{agents}>Agents</a><a href=\"/usage\"{usage}>Usage</a></nav></header>\
+         <title>{0}</title><style>{CSS}</style><header><nav aria-label=\"Main\"><a href=\"/\"{notes}>Notes</a><a href=\"/journal\"{journal}>Journal</a><a href=\"/agents\"{agents}>Agents</a><a href=\"/usage\"{usage}>Usage</a></nav></header>\
          <main><h1>{0}</h1>{body}</main></html>",
         html(title)
     );
