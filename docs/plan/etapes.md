@@ -229,7 +229,7 @@ Déployer derrière le proxy d'authentification, puis connecter Claude en lectur
 
 ### Lot — Page web plus agréable (launched, one at a time)
 
-- **Give the web pages a light, clean style** — review
+- **Give the web pages a light, clean style** — done
 
   Make the owner's web pages pleasant to read with a small stylesheet, without changing what they do.
   
@@ -243,10 +243,10 @@ Déployer derrière le proxy d'authentification, puis connecter Claude en lectur
   
   Use only invented notes for trials and screenshots, on a throwaway container or a local run with its own data folder. Never touch containers or volumes you did not create. Publish before and after screenshots, light and dark, desktop and phone, as deliverables of the card; do not commit them. The repository is public: no personal data, address or machine name anywhere.
 
-  - [ ] Every page listed is restyled and readable in light and dark, on desktop and on a phone
-  - [ ] No JavaScript, external resource or new dependency; security headers unchanged
-  - [ ] cargo test and clippy pass
-  - [ ] Before and after screenshots with invented notes are published on the card
+  - [x] Every page listed is restyled and readable in light and dark, on desktop and on a phone
+  - [x] No JavaScript, external resource or new dependency; security headers unchanged
+  - [x] cargo test and clippy pass
+  - [x] Before and after screenshots with invented notes are published on the card
 
 ### Lot — Prompts de connexion (launched, one at a time)
 
@@ -264,3 +264,23 @@ Déployer derrière le proxy d'authentification, puis connecter Claude en lectur
   - [ ] One prompt can be pasted as is after replacing the address
   - [ ] The Codex commands match the current official documentation
   - [ ] Only README.md changes, with no personal data
+
+### Lot — Double vérification de la page web (planned, one at a time)
+
+- **Support a shared secret between the proxy and the web port** — backlog
+
+  Add a second check to the owner's web port, so that it no longer relies on network isolation alone.
+  
+  - A new optional setting, `PROXY_SECRET`: when set, every request on the private port must carry the same value in a header set by the proxy (`X-Proxy-Secret`), in addition to the identity header. Missing, wrong or repeated: 403, whatever the identity header says, before any page or form is handled.
+  - Compare in constant time (`same` in `src/util.rs`). Never log the value or show it in a page or an error. Refuse to start when the variable is set but empty or shorter than 32 characters.
+  - Put the check in one place for the whole private router (`src/main.rs`, `check_user` in `src/pages.rs`), so that a route added later cannot miss it. The health check and the agents' port do not change.
+  - Not set: same behaviour as today, with one clear warning line at startup.
+  - `README.md`: the setting in the table, the matching line in the nginx example, which must replace whatever the client sent, and advice to set it everywhere. In the Kubernetes sentence, say that a NetworkPolicy may not filter traffic from the node that runs the pod, so it does not replace the secret.
+  - `DESIGN.md`: the decision and its reason.
+  
+  The repository is public: describe the setting, no personal data, address or deployment detail anywhere, including the report.
+
+  - [ ] With the setting, a request with the right identity but no secret, a wrong one or two values gets 403 on every private route, and tests prove it
+  - [ ] Without the setting nothing changes except a startup warning
+  - [ ] README and DESIGN are up to date
+  - [ ] cargo test and clippy pass

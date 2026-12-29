@@ -971,3 +971,56 @@ async fn nothing_leaves_the_site_before_the_owner_decides() {
     assert_eq!(status, StatusCode::FOUND);
     assert!(r.headers()[header::LOCATION].to_str().unwrap().starts_with("https://c.example/oauth/consent?"));
 }
+
+async fn private_page(e: &Env, path: &str) -> String {
+    send(private_routes(e.app.clone()), as_owner(path)).await.2
+}
+
+fn style_of(page: &str) -> &str {
+    page.split_once("<style>").unwrap().1.split_once("</style>").unwrap().0
+}
+
+#[tokio::test]
+async fn pages_are_styled_without_anything_external() {
+    let e = env();
+    let t = e.token();
+    e.create(&t, "machines/nas.md", "# NAS").await.unwrap();
+    let client = register(&e.app, "Claude", "https://claude.example/cb").await["client_id"].as_str().unwrap().to_string();
+    let consent = format!("/oauth/consent?{}", authorization_query(&client));
+    let paths = ["/", "/?q=nas", "/note/machines/nas.md", "/edit?path=machines/nas.md", "/delete?path=machines/nas.md", "/agents", &consent, "/note/no.md"];
+    for path in paths {
+        let (status, r, page) = send(private_routes(e.app.clone()), as_owner(path)).await;
+        assert_eq!(
+            r.headers()[header::CONTENT_SECURITY_POLICY],
+            "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'",
+            "{path} {status}"
+        );
+        assert!(page.contains("<header>") && page.contains("<nav") && page.contains("<main>"), "{path}: {page}");
+        assert!(!page.contains("<script") && !page.contains("<link") && !page.contains(" style="), "{path}: {page}");
+        let css = style_of(&page);
+        assert!(css.len() < 5000, "{}", css.len());
+        assert!(!css.contains("url(") && !css.contains("@import"));
+        assert!(css.contains("prefers-color-scheme:dark") && css.contains(":focus-visible"), "{css}");
+    }
+}
+
+#[tokio::test]
+async fn navigation_marks_the_current_page_and_actions_stand_out() {
+    let e = env();
+    let t = e.token();
+    e.create(&t, "machines/nas.md", "# NAS").await.unwrap();
+
+    assert!(private_page(&e, "/").await.contains("<a href=\"/\" aria-current=\"page\">Notes</a>"));
+    let note = private_page(&e, "/note/machines/nas.md").await;
+    assert!(note.contains("<a href=\"/\" aria-current=\"true\">Notes</a>"), "{note}");
+    assert!(note.contains("class=\"button\">Edit</a>") && note.contains("class=\"button danger\">Delete</a>"), "{note}");
+    let delete = private_page(&e, "/delete?path=machines/nas.md").await;
+    assert!(delete.contains("<button class=\"danger\">Delete</button>") && delete.contains("class=\"button secondary\">Cancel</a>"), "{delete}");
+    let agents = private_page(&e, "/agents").await;
+    assert!(agents.contains("<a href=\"/agents\" aria-current=\"page\">Agents</a>") && !agents.contains("<a href=\"/\" aria-current"), "{agents}");
+    assert!(agents.contains("class=\"danger\">Revoke</button>"), "{agents}");
+
+    let client = register(&e.app, "Claude", "https://claude.example/cb").await["client_id"].as_str().unwrap().to_string();
+    let consent = private_page(&e, &format!("/oauth/consent?{}", authorization_query(&client))).await;
+    assert!(consent.contains("value=\"yes\">Allow</button>") && consent.contains("value=\"no\" class=\"secondary\">Deny</button>"), "{consent}");
+}
