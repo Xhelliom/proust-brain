@@ -25,6 +25,16 @@ These notes are their owner's technical memory. These rules apply to every agent
 - Do not delete a note: set its `status` to `archived`.
 - `index.md` is generated from the front matter: take care over `summary` and `status`.
 
+## Importance
+
+`importance` says how slowly a note should fade when nobody reads it, not how useful it is today.
+
+- `high`: rarely needed but serious to lose, such as restoring a backup.
+- `normal`: everything else; it is what an absent field means.
+- `low`: useful for days or weeks, such as a temporary workaround.
+
+When in doubt, leave it out. Do not lower a level that the owner set without asking them.
+
 ## What helps during an outage
 
 - Backups: where to and how often. Deployment: whether a change goes live by itself.

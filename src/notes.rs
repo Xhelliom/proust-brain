@@ -15,6 +15,9 @@ const TEMPLATES_DIR: &str = "templates/";
 const MENTION: &str = "mentions";
 /// A relation name is copied for every link under it: its length is bounded.
 const MAX_RELATION_CHARS: usize = 64;
+/// How slowly a note should fade when nobody reads it. An absent field means `NORMAL`.
+const IMPORTANCE: [&str; 3] = ["high", NORMAL, "low"];
+pub const NORMAL: &str = "normal";
 
 pub struct Note {
     pub path: String,
@@ -29,6 +32,11 @@ impl Note {
 
     pub fn field(&self, key: &str) -> &str {
         self.meta.get(key).and_then(|v| v.first()).map_or("", String::as_str)
+    }
+
+    /// A value written by hand that is not one of the three counts as `NORMAL`.
+    pub fn importance(&self) -> &str {
+        Some(self.field("importance")).filter(|v| IMPORTANCE.contains(v)).unwrap_or(NORMAL)
     }
 
     fn headings(&self) -> impl Iterator<Item = &str> {
@@ -180,6 +188,15 @@ pub fn check_front_matter(text: &str) -> Result<(), String> {
         return Err("Refused: the front matter opened by --- on the first line is never closed. Add a line with only --- after the last field.".into());
     }
     Ok(())
+}
+
+/// What is written must be one of the three levels; an empty field is an absent one.
+pub fn check_importance(text: &str) -> Result<(), String> {
+    match front_matter(text).get("importance").map(Vec::as_slice) {
+        None | Some([]) => Ok(()),
+        Some([v]) if v.is_empty() || IMPORTANCE.contains(&v.as_str()) => Ok(()),
+        _ => Err("Refused: importance: high, normal or low. Leave the field out when in doubt.".into()),
+    }
 }
 
 /// A subset of YAML: `key: value`, `key: [a, b]`, dash lists, `>` and `|` blocks, values continued on

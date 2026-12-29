@@ -35,8 +35,10 @@ fn link(path: &str) -> String {
 
 fn items(list: &[Item]) -> String {
     let row = |i: &Item| {
-        let status = if i.status.is_empty() { String::new() } else { format!(" ({})", html(&i.status)) };
-        format!("<li>{}{status}<br><span>{}</span></li>", link(&i.path), html(&i.summary))
+        let mut details = vec![i.status.clone(), tools::level(i)];
+        details.retain(|d| !d.is_empty());
+        let details = if details.is_empty() { String::new() } else { format!(" ({})", html(&details.join(", "))) };
+        format!("<li>{}{details}<br><span>{}</span></li>", link(&i.path), html(&i.summary))
     };
     format!("<ul class=\"notes\">{}</ul>", list.iter().map(row).collect::<String>())
 }
