@@ -4,8 +4,9 @@ use crate::{
     index::{Direction, Filter, Index, Item},
     notes::{self, Note},
     pages::{check_form, check_user, csrf, message, page},
+    stats::{self, Figures, RECENT_DAYS},
     tools,
-    util::{content_version, html},
+    util::{content_version, date, html},
 };
 use axum::{
     extract::{Form, Path, Query, State},
@@ -16,6 +17,10 @@ use pulldown_cmark::{CowStr, Event, LinkType, Options, Parser, Tag};
 use std::{collections::HashMap, sync::Arc};
 
 const MAX_RESULTS: usize = 50;
+const MAX_MOST_OPENED: usize = 20;
+const MAX_UNOPENED: usize = 50;
+/// Without an opening for this long, a note is listed as not opened for a long time.
+const UNOPENED_DAYS: u32 = 90;
 type Params = HashMap<String, String>;
 
 fn get<'a>(params: &'a Params, key: &str) -> &'a str {
@@ -41,6 +46,23 @@ fn items(list: &[Item]) -> String {
         format!("<li>{}{details}<br><span>{}</span></li>", link(&i.path), html(&i.summary))
     };
     format!("<ul class=\"notes\">{}</ul>", list.iter().map(row).collect::<String>())
+}
+
+fn times(n: u32) -> String {
+    if n == 1 { "1 time".into() } else { format!("{n} times") }
+}
+
+fn day(day: u32) -> String {
+    date(u64::from(day) * 86_400)
+}
+
+/// The figures leave out the visit being shown, which would otherwise always be the last one.
+fn usage_line(seen: Figures) -> String {
+    let text = match seen.last {
+        None => "No opening recorded before this visit.".to_string(),
+        Some(last) => format!("Before this visit: opened {} in the last {RECENT_DAYS} days, last on {}.", times(seen.recent), day(last)),
+    };
+    format!("<p class=\"usage\">{text}</p>")
 }
 
 /// Checks the identity, then works off the event loop.
@@ -119,14 +141,58 @@ pub async fn show(State(app): State<Arc<App>>, headers: HeaderMap, Path(path): P
             .collect();
         let delete = if notes::is_content(&path) { format!("<a href=\"/delete?path={}\" class=\"button danger\">Delete</a>", encode(&path)) } else { String::new() };
         let mut body = format!("<p class=\"actions\"><a href=\"/edit?path={}\" class=\"button\">Edit</a>{delete}</p>", encode(&path));
+        // Counting waits on the disk: not while the notes are locked.
+        let rendered = render(&index, notes::body(&text));
+        drop(index);
+        if let Some(seen) = app.stats.of(&path) {
+            body += &usage_line(seen);
+        }
+        app.stats.record(&path, stats::OWNER);
         if !meta.is_empty() {
             body += &format!("<table class=\"meta\">{meta}</table>");
         }
-        body += &render(&index, notes::body(&text));
+        body += &rendered;
         if !relations.is_empty() {
             body += &format!("<h2>Relations</h2><ul>{relations}</ul>");
         }
         Ok(page(StatusCode::OK, &path, &body))
+    })
+    .await
+}
+
+/// The most opened notes, and those nobody has opened for a long time.
+pub async fn usage(State(app): State<Arc<App>>, headers: HeaderMap) -> Response {
+    owner_only(app, headers, move |app| {
+        let notes = app.vault.lock().list(&Filter::default())?;
+        let Some(seen) = app.stats.all() else {
+            return Ok(message(StatusCode::OK, "Statistics are unavailable: see the server logs."));
+        };
+        let figures: Vec<(&str, Figures)> = notes.iter().map(|i| (i.path.as_str(), seen.get(&i.path).copied().unwrap_or_default())).collect();
+        let rows = |list: &[(&str, Figures)], detail: &dyn Fn(Figures) -> String| {
+            let rows: String = list.iter().map(|(path, f)| format!("<li>{}<br><span>{}</span></li>", link(path), detail(*f))).collect();
+            format!("<ul class=\"notes\">{rows}</ul>")
+        };
+        let last = |f: Figures| f.last.map_or("never recorded".to_string(), |d| format!("last on {}", day(d)));
+
+        let mut most: Vec<_> = figures.iter().copied().filter(|(_, f)| f.recent > 0).collect();
+        most.sort_by(|a, b| b.1.recent.cmp(&a.1.recent).then(a.0.cmp(b.0)));
+        most.truncate(MAX_MOST_OPENED);
+        let since = stats::today() - UNOPENED_DAYS;
+        let mut unopened: Vec<_> = figures.iter().copied().filter(|(_, f)| f.last.is_none_or(|d| d <= since)).collect();
+        unopened.sort_by(|a, b| a.1.last.cmp(&b.1.last).then(a.0.cmp(b.0)));
+
+        let mut body = format!("<p>What agents read and what you open here. Searches and lists do not count.</p><h2>Most opened in the last {RECENT_DAYS} days</h2>");
+        body += &if most.is_empty() {
+            "<p>No note opened.</p>".to_string()
+        } else {
+            rows(&most, &|f| format!("{}, {}", times(f.recent), last(f)))
+        };
+        body += &format!("<h2>Not opened in the last {UNOPENED_DAYS} days ({})</h2>", unopened.len());
+        body += &rows(&unopened[..unopened.len().min(MAX_UNOPENED)], &last);
+        if unopened.len() > MAX_UNOPENED {
+            body += &format!("<p>… and {} more.</p>", unopened.len() - MAX_UNOPENED);
+        }
+        Ok(page(StatusCode::OK, "Usage", &body))
     })
     .await
 }
@@ -264,6 +330,7 @@ pub async fn delete(State(app): State<Arc<App>>, headers: HeaderMap, Form(form):
     owner_only(app, headers, move |app| {
         let path = notes::check_path(get(&form, "path"))?;
         app.vault.delete(&path, &format!("{} (web)", app.owner), &format!("{path}: deleted"), get(&form, "version"))?;
+        app.stats.forget(&path);
         Ok((StatusCode::SEE_OTHER, [(header::LOCATION, "/")]).into_response())
     })
     .await

@@ -79,7 +79,7 @@ pub fn call(app: &App, who: &Connection, name: &str, args: &Value) -> Option<Res
     Some(match name {
         "search" => search(app, args),
         "list" => list(app, args),
-        "read" => read(app, args),
+        "read" => read(app, who, args),
         "related" => related(app, args),
         "edit" | "write" if !who.can_write => Err("This connection is read-only.".into()),
         "edit" => edit(app, who, args),
@@ -157,13 +157,16 @@ fn list(app: &App, args: &Value) -> Result<String, String> {
     Ok(format!("{} note(s)\n{}{more}", items.len(), lines.join("\n")))
 }
 
-fn read(app: &App, args: &Value) -> Result<String, String> {
+fn read(app: &App, who: &Connection, args: &Value) -> Result<String, String> {
     let path = notes::check_path(need(args, "path")?)?;
     if path == notes::INDEX {
         return overview(&app.vault.lock());
     }
     match app.vault.read(&path)? {
-        Some(t) => Ok(format!("path: {path}\nversion: {}\n\n{t}", content_version(&t))),
+        Some(t) => {
+            app.stats.record(&path, &who.name);
+            Ok(format!("path: {path}\nversion: {}\n\n{t}", content_version(&t)))
+        }
         None => Err(format!("{path} does not exist. Use search or list.")),
     }
 }

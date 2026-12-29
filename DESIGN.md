@@ -10,6 +10,7 @@
 | Search and graph | SQLite (FTS5), rebuilt at every startup | Thousands of notes without another service |
 | Relations | Written in the notes' front matter | Exact, no LLM or extraction |
 | Importance | Optional `high`, `normal` or `low` in the front matter | How slowly an unread note should fade, for a later step; nothing fades yet |
+| Usage statistics | Daily totals per note and reader in their own SQLite file, `stats.db` | Facts for ranking later; `index.db` is rebuilt at every startup and would lose them |
 | Language | Rust | Always-on service: RAM matters |
 | Agent authentication | Built-in OAuth 2.1 with PKCE, or a manual token | A URL is enough to add the connector |
 | Human identity | Authentication proxy in front of the private port | No password to manage here |
@@ -25,7 +26,7 @@ keyword search starts missing notes).
 Agents ── HTTPS ──────► port 8080: /mcp, /oauth/{register,authorize,token}, /.well-known/*
 Human ── auth proxy ──► port 8081: everything else (/, /note, /edit, /delete, /agents, /oauth/consent)
                               │
-          /data: notes/ (Markdown + Git)   index.db (disposable)   connections.json   key
+          /data: notes/ (Markdown + Git)   index.db (disposable)   stats.db   connections.json   key
 ```
 
 | File | Role |
@@ -35,12 +36,26 @@ Human ── auth proxy ──► port 8081: everything else (/, /note, /edit, /
 | `tools.rs` | `search`, `list`, `read`, `related`, `edit`, `write` |
 | `vault.rs` | Files and commits |
 | `index.rs` | Full-text search and graph |
+| `stats.rs` | How often notes are opened |
 | `notes.rs` | Paths, front matter, links, secret detection |
 | `web.rs`, `pages.rs` | Web interface; consent and tokens |
 | `oauth.rs`, `store.rs` | OAuth; connections, hashed tokens |
 | `seed/` | Rules and templates copied into an empty volume |
 
+## Usage statistics
+
+`stats.db` is kept apart from the two other stores: `index.db` is rebuilt from the notes at every
+startup, and Git would get one commit per read. It holds nothing that the server needs, so losing it
+only loses statistics: it is recreated empty. A damaged file is left in place, and the server runs
+without figures until the file is removed.
+
+The reader is kept so that a maintenance agent, which opens every note, can be left out later. The
+owner is stored as an empty name, which no connection can have.
+
 ## Do not break
+
+- Counting never fails a read and never waits for a lock: errors are logged once. An unknown token
+  is rejected before anything is counted.
 
 - **The pages on port 8081 trust the identity header.** Only the authentication proxy may reach that
   port, never through an unauthenticated route. The README shows how to isolate it.

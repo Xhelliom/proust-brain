@@ -1,5 +1,5 @@
 //! Integration tests: both real routers, a temporary volume, the real `git`.
-use crate::{App, private_routes, public_routes, serve, store, util::{now, random_secret, sha256_b64}, vault};
+use crate::{App, private_routes, public_routes, serve, stats, store, util::{date, now, random_secret, sha256_b64}, vault};
 use axum::{Router, body::Body, http::{Request, Response, StatusCode, header}};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -27,6 +27,7 @@ fn open(dir: &Path) -> Arc<App> {
         origins: vec!["https://c.example".into()],
         store: store::Store::open(dir).unwrap(),
         vault: vault::Vault::open(dir).unwrap(),
+        stats: stats::Stats::open(dir),
     })
 }
 
@@ -176,7 +177,7 @@ async fn refresh_token_reuse() {
 #[tokio::test]
 async fn private_pages() {
     let e = env();
-    for path in ["/", "/note/AGENTS.md", "/edit", "/delete", "/agents", "/oauth/consent"] {
+    for path in ["/", "/note/AGENTS.md", "/usage", "/edit", "/delete", "/agents", "/oauth/consent"] {
         let bare = || Request::get(path).body(Body::empty()).unwrap();
         assert_eq!(send(private_routes(e.app.clone()), bare()).await.0, StatusCode::FORBIDDEN, "{path}");
         assert_eq!(send(public_routes(e.app.clone()), as_owner(path)).await.0, StatusCode::NOT_FOUND, "{path}");
@@ -1229,4 +1230,212 @@ async fn seeded_rules_and_templates_explain_importance() {
         e.create(&t, &format!("{name}.md"), &template).await.unwrap();
     }
     assert!(!e.tool(&t, "list", json!({})).await.unwrap().contains("importance"));
+}
+
+/// The daily totals as stored: note, reader (empty for the owner), count.
+fn opens(e: &Env) -> Vec<(String, String, u32)> {
+    let db = rusqlite::Connection::open(e.dir.join("stats.db")).unwrap();
+    let mut rows = db.prepare("SELECT path, reader, count FROM opens ORDER BY path, reader, day").unwrap();
+    rows.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap().collect::<Result<_, _>>().unwrap()
+}
+
+fn row(path: &str, reader: &str, count: u32) -> (String, String, u32) {
+    (path.into(), reader.into(), count)
+}
+
+/// Moves the recorded openings of a note into the past.
+fn age(e: &Env, path: &str, days: u64) {
+    let db = rusqlite::Connection::open(e.dir.join("stats.db")).unwrap();
+    db.execute("UPDATE opens SET day = day - ?1 WHERE path = ?2", rusqlite::params![days as u32, path]).unwrap();
+}
+
+fn days_ago(days: u64) -> String {
+    date(now() - days * 86_400)
+}
+
+async fn read(e: &Env, token: &str, path: &str) -> Result<String, String> {
+    e.tool(token, "read", json!({ "path": path })).await
+}
+
+#[tokio::test]
+async fn only_opened_notes_are_counted() {
+    let e = env();
+    let t = e.token();
+    let reader = e.app.store.create_manual("sweeper".into(), false).unwrap();
+    e.create(&t, "a.md", "---\nrelated: [\"[[b]]\"]\n---\n# A\nzebra").await.unwrap();
+    e.create(&t, "b.md", "# B\nzebra").await.unwrap();
+    assert!(opens(&e).is_empty(), "writing is not opening");
+    let commits = e.git(&["rev-list", "--count", "HEAD"]);
+
+    e.tool(&t, "search", json!({ "query": "zebra" })).await.unwrap();
+    e.tool(&t, "list", json!({})).await.unwrap();
+    e.tool(&t, "related", json!({ "path": "a.md" })).await.unwrap();
+    read(&e, &t, "index.md").await.unwrap();
+    read(&e, &t, "absent.md").await.unwrap_err();
+    read(&e, &t, "../a.md").await.unwrap_err();
+    e.tool(&t, "read", json!({ "path": "a.md", "extra": 1 })).await.unwrap_err();
+    for path in ["/", "/?q=zebra", "/edit?path=a.md", "/delete?path=a.md", "/note/absent.md", "/note/index.md", "/usage"] {
+        send(private_routes(e.app.clone()), as_owner(path)).await;
+    }
+    let anonymous = Request::get("/note/a.md").body(Body::empty()).unwrap();
+    assert_eq!(send(private_routes(e.app.clone()), anonymous).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(opens(&e), []);
+
+    read(&e, &t, "a.md").await.unwrap();
+    read(&e, &t, "a.md").await.unwrap();
+    read(&e, &reader, "a.md").await.unwrap();
+    private_page(&e, "/note/a.md").await;
+    private_page(&e, "/note/b.md").await;
+    let expected = [row("a.md", "", 1), row("a.md", "sweeper", 1), row("a.md", "test", 2), row("b.md", "", 1)];
+    assert_eq!(opens(&e), expected);
+    assert_eq!(e.git(&["rev-list", "--count", "HEAD"]), commits, "no commit for a read");
+    assert_eq!(e.git(&["status", "--porcelain"]), "");
+}
+
+#[tokio::test]
+async fn counts_survive_a_restart_in_a_private_file() {
+    let mut e = env();
+    let t = e.token();
+    e.create(&t, "a.md", "# A").await.unwrap();
+    read(&e, &t, "a.md").await.unwrap();
+    assert_eq!(fs::metadata(e.dir.join("stats.db")).unwrap().permissions().mode() & 0o777, 0o600);
+
+    fs::set_permissions(e.dir.join("stats.db"), fs::Permissions::from_mode(0o644)).unwrap();
+    e.app = open(&e.dir);
+    read(&e, &t, "a.md").await.unwrap();
+    assert_eq!(opens(&e), [row("a.md", "test", 2)]);
+    for file in fs::read_dir(&e.dir).unwrap().map(|f| f.unwrap()).filter(|f| f.file_name().to_string_lossy().starts_with("stats.db")) {
+        assert_eq!(file.metadata().unwrap().permissions().mode() & 0o077, 0, "{:?}", file.file_name());
+    }
+}
+
+#[tokio::test]
+async fn old_and_deleted_counts_are_dropped() {
+    let mut e = env();
+    let t = e.token();
+    for path in ["old.md", "kept.md", "gone.md"] {
+        e.create(&t, path, "# x").await.unwrap();
+        read(&e, &t, path).await.unwrap();
+    }
+    age(&e, "old.md", 401);
+    age(&e, "kept.md", 399);
+    e.app = open(&e.dir);
+    let version = crate::util::content_version("# x\n");
+    let (status, _, _) = send(private_routes(e.app.clone()), post("/delete", FORM, delete_form(&e.app, "gone.md", "stale"))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(opens(&e), [row("gone.md", "test", 1), row("kept.md", "test", 1)], "a refused deletion keeps the counts");
+    send(private_routes(e.app.clone()), post("/delete", FORM, delete_form(&e.app, "gone.md", &version))).await;
+    assert_eq!(opens(&e), [row("kept.md", "test", 1)]);
+}
+
+#[tokio::test]
+async fn a_broken_statistics_file_stops_nothing() {
+    let mut e = env();
+    let t = e.token();
+    e.create(&t, "a.md", "# Zebra").await.unwrap();
+    let file = e.dir.join("stats.db");
+    let works = async |e: &Env| {
+        assert!(read(e, &t, "a.md").await.unwrap().contains("# Zebra"));
+        assert!(private_page(e, "/note/a.md").await.contains("Zebra"));
+        private_page(e, "/usage").await
+    };
+
+    // Another program is writing: nothing waits for it.
+    let other = rusqlite::Connection::open(&file).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    let start = Instant::now();
+    works(&e).await;
+    assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+    drop(other);
+
+    // Another program holds the whole file, already at startup.
+    e.app = open(&e.dir.join("elsewhere"));
+    let other = rusqlite::Connection::open(&file).unwrap();
+    other.execute_batch("PRAGMA locking_mode = EXCLUSIVE; BEGIN EXCLUSIVE; DELETE FROM opens;").unwrap();
+    let start = Instant::now();
+    e.app = open(&e.dir);
+    assert!(works(&e).await.contains("unavailable"));
+    assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+    drop(other);
+    works(&e).await;
+    assert_eq!(opens(&e).iter().map(|r| r.2).sum::<u32>(), 2, "counting resumes");
+
+    // Removed while running: a new one is started.
+    fs::remove_file(&file).unwrap();
+    works(&e).await;
+    assert_eq!(opens(&e).len(), 2);
+
+    // Damaged, at startup: served without figures, and the file is left for the owner to look at.
+    // The running server is replaced first, so that its connection is closed.
+    e.app = open(&e.dir.join("elsewhere"));
+    for name in ["stats.db-wal", "stats.db-shm"] {
+        let _ = fs::remove_file(e.dir.join(name));
+    }
+    fs::write(&file, "not a database, ".repeat(100)).unwrap();
+    e.app = open(&e.dir);
+    assert!(works(&e).await.contains("unavailable"));
+    assert!(!private_page(&e, "/note/a.md").await.contains("this visit"));
+    assert!(fs::read_to_string(&file).unwrap().starts_with("not a database"));
+
+    // Damaged in a way only a query shows.
+    fs::remove_file(&file).unwrap();
+    rusqlite::Connection::open(&file).unwrap().execute_batch("CREATE TABLE opens (other INTEGER);").unwrap();
+    e.app = open(&e.dir);
+    assert!(works(&e).await.contains("unavailable"));
+
+    // A folder where the file should be.
+    fs::remove_file(&file).unwrap();
+    fs::create_dir(&file).unwrap();
+    e.app = open(&e.dir);
+    works(&e).await;
+}
+
+#[tokio::test]
+async fn unknown_token_leaves_the_statistics_alone() {
+    let e = env();
+    fs::remove_file(e.dir.join("stats.db")).unwrap();
+    let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "read", "arguments": { "path": "AGENTS.md" } } });
+    assert_eq!(e.rpc("bogus", call).await.0, StatusCode::UNAUTHORIZED);
+    assert!(!e.dir.join("stats.db").exists());
+}
+
+#[tokio::test]
+async fn pages_show_how_notes_are_used() {
+    let e = env();
+    let t = e.token();
+    for path in ["busy.md", "quiet.md", "forgotten.md", "unread.md"] {
+        e.create(&t, path, "---\nsummary: Invented\n---\n# x").await.unwrap();
+    }
+    let first = private_page(&e, "/note/busy.md").await;
+    assert!(first.contains("No opening recorded before this visit."), "{first}");
+    read(&e, &t, "busy.md").await.unwrap();
+    age(&e, "busy.md", 3);
+    let second = private_page(&e, "/note/busy.md").await;
+    let line = format!("Before this visit: opened 2 times in the last 30 days, last on {}.", days_ago(3));
+    assert!(second.contains(&line), "{second}");
+
+    read(&e, &t, "quiet.md").await.unwrap();
+    age(&e, "quiet.md", 45);
+    let quiet = private_page(&e, "/note/quiet.md").await;
+    assert!(quiet.contains(&format!("opened 0 times in the last 30 days, last on {}.", days_ago(45))), "{quiet}");
+    age(&e, "quiet.md", 45);
+    read(&e, &t, "forgotten.md").await.unwrap();
+    age(&e, "forgotten.md", 120);
+    read(&e, &t, "AGENTS.md").await.unwrap();
+
+    let usage = private_page(&e, "/usage").await;
+    let (most, stale) = usage.split_once("Not opened in the last 90 days").expect("two lists");
+    assert!(most.contains("/note/busy.md") && most.contains("3 times"), "{most}");
+    for absent in ["forgotten.md", "unread.md", "AGENTS.md"] {
+        assert!(!most.contains(absent), "{absent}: {most}");
+    }
+    assert!(stale.contains(&format!("last on {}", days_ago(120))) && stale.contains("never recorded"), "{stale}");
+    assert!(stale.find("unread.md").unwrap() < stale.find("forgotten.md").unwrap(), "never opened first");
+    assert!(!stale.contains("busy.md") && !stale.contains("AGENTS.md"), "{stale}");
+    assert!(first.contains("href=\"/usage\""), "linked from the header");
+    assert!(usage.contains("href=\"/usage\" aria-current=\"page\""), "{usage}");
+
+    let bare = Request::get("/usage").body(Body::empty()).unwrap();
+    assert_eq!(send(private_routes(e.app.clone()), bare).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(send(public_routes(e.app.clone()), as_owner("/usage")).await.0, StatusCode::NOT_FOUND);
 }
