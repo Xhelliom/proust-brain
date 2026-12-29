@@ -1,11 +1,13 @@
 //! Pages for the human: consent and connection management.
 //!
 //! CAUTION: these routes trust the identity header set by the authentication proxy. They live on
-//! a separate port that must only be reachable through that proxy. Never add them to the public port.
+//! a separate port that must only be reachable through that proxy, which `PROXY_SECRET` also checks.
+//! Never add them to the public port.
 use crate::{App, oauth::{parse_request, redirect_url}, store::Grant, util::{clean_name, date, html, now, same, sign}};
 use axum::{
-    extract::{Form, RawQuery, State},
+    extract::{Form, RawQuery, Request, State},
     http::{HeaderMap, StatusCode, header},
+    middleware::Next,
     response::{IntoResponse, Response},
 };
 use std::{collections::HashMap, sync::Arc};
@@ -69,12 +71,27 @@ pub fn message(status: StatusCode, text: &str) -> Response {
     page(status, "Proust Brain", &format!("<p class=\"box\">{}</p>", html(text)))
 }
 
-pub fn check_user(app: &App, headers: &HeaderMap) -> Result<(), Response> {
-    let mut values = headers.get_all(app.user_header.as_str()).iter();
-    match (values.next().and_then(|v| v.to_str().ok()), values.next()) {
-        (Some(user), None) if same(user, &app.owner) => Ok(()),
-        _ => Err(message(StatusCode::FORBIDDEN, "Only the owner can open this page.")),
+/// Whether the header is there exactly once, with this value.
+fn sent_once(headers: &HeaderMap, name: &str, expected: &str) -> bool {
+    let mut values = headers.get_all(name).iter();
+    let first = values.next().and_then(|v| std::str::from_utf8(v.as_bytes()).ok());
+    matches!((first, values.next()), (Some(value), None) if same(value, expected))
+}
+
+fn forbidden() -> Response {
+    message(StatusCode::FORBIDDEN, "Only the owner can open this page.")
+}
+
+/// In front of the whole private router: with `PROXY_SECRET`, only the proxy gets any further.
+pub async fn check_proxy(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
+    match &app.proxy_secret {
+        Some(secret) if !sent_once(request.headers(), "x-proxy-secret", secret) => forbidden(),
+        _ => next.run(request).await,
     }
+}
+
+pub fn check_user(app: &App, headers: &HeaderMap) -> Result<(), Response> {
+    if sent_once(headers, &app.user_header, &app.owner) { Ok(()) } else { Err(forbidden()) }
 }
 
 /// Signed, dated form token: another site cannot submit on the owner's behalf.

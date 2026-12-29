@@ -52,7 +52,7 @@ docker build -t proust-brain .
 | Port | For | Protection |
 |---|---|---|
 | 8080 | Agents: `/mcp`, `/oauth/register`, `/oauth/authorize`, `/oauth/token`, `/.well-known/*` | Token |
-| 8081 | You: everything else, including `/oauth/consent` | An authentication proxy |
+| 8081 | You: everything else, including `/oauth/consent` | An authentication proxy, and `PROXY_SECRET` |
 
 Both ports share one domain: your [reverse proxy](#reverse-proxy) routes the paths. Then
 [connect an agent](#connecting-an-agent).
@@ -65,9 +65,17 @@ the process is serving requests.
 | `PUBLIC_URL` | Public address, without a path | required |
 | `OWNER` | Your username, as sent by the proxy | required |
 | `USER_HEADER` | Header in which the proxy puts that username | `x-authentik-username` |
+| `PROXY_SECRET` | Shared with the proxy, which sends it in `X-Proxy-Secret`: at least 32 characters. See below | not set |
 | `ALLOWED_ORIGINS` | Extra web origins, comma-separated | empty |
 | `DATA_DIR` | Data folder | `/data` |
 | `PUBLIC_ADDR`, `PRIVATE_ADDR` | Listening addresses | `0.0.0.0:8080`, `0.0.0.0:8081` |
+
+**Set `PROXY_SECRET` everywhere**, even where port 8081 is isolated. With it, every request on that
+port must carry the same value in the `X-Proxy-Secret` header as well as the username, or gets 403.
+Generate one with `openssl rand -hex 32`, give it to proust-brain (`-e PROXY_SECRET`, or
+`environment` with Compose) and to the proxy, as in the [example](#reverse-proxy), and keep both
+copies private. The server does not start if it is set but empty or too short. Without it, a warning
+is printed at startup.
 
 ## Reverse proxy
 
@@ -113,6 +121,8 @@ server {
         auth_request_set $auth_user $upstream_http_x_auth_user;
         # Replaces whatever the client sent. The name is USER_HEADER.
         proxy_set_header X-Authentik-Username $auth_user;
+        # Also replaces it. Put the value of PROXY_SECRET here.
+        proxy_set_header X-Proxy-Secret "<PROXY_SECRET>";
         proxy_pass http://127.0.0.1:8081;
     }
 
@@ -130,9 +140,10 @@ or all clients share one quota.
 
 ### Isolating port 8081
 
-**Only the proxy may reach port 8081.** Whoever else reaches it can send the identity header and act
-as you: read, edit and delete notes, and create tokens. Publishing it on `127.0.0.1`, as `docker run`
-does above, still lets every process of that machine in.
+**Only the proxy may reach port 8081.** Without `PROXY_SECRET`, whoever else reaches it can send the
+identity header and act as you: read, edit and delete notes, and create tokens. Publishing it on
+`127.0.0.1`, as `docker run` does above, still lets every process of that machine in. The secret is a
+second check, not a reason to open the port.
 
 To shut them out, run the proxy in a container too, publish no port of proust-brain, and give the two
 a network of their own. With Docker Compose:
@@ -161,7 +172,8 @@ networks:
 `brain.conf` is the example above with its TLS settings, `proust-brain` instead of `127.0.0.1` for
 ports 8080 and 8081, and the address of your authentication service. Attach no other container to
 `brain`. The machine's administrator, and anyone who controls Docker, can still reach the port. On
-Kubernetes, use a NetworkPolicy that lets only the proxy's pods reach it.
+Kubernetes, use a NetworkPolicy that lets only the proxy's pods reach it. It may not filter traffic
+from the node that runs the pod, so it does not replace `PROXY_SECRET`.
 
 ## Connecting an agent
 
@@ -284,7 +296,8 @@ as `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` or `~/.config/opencode/AGENTS.md`
 
 - **Only the proxy may reach port 8081**, which trusts the identity header it receives. The proxy
   (such as Authentik) sets this header itself and overwrites the client's: see the
-  [example](#reverse-proxy) and how to [isolate the port](#isolating-port-8081).
+  [example](#reverse-proxy) and how to [isolate the port](#isolating-port-8081). Set `PROXY_SECRET`
+  too, so that the port does not rely on network isolation alone.
 - The server closes incomplete or idle connections within 30 seconds and caps how many are open on
   each port. It has no rate limiting and no per-client limit: the proxy provides them, as in the
   example. Do not expose port 8080 without it.

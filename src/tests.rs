@@ -23,6 +23,7 @@ fn open(dir: &Path) -> Arc<App> {
         public_url: "https://c.example".into(),
         owner: "moi".into(),
         user_header: "x-authentik-username".into(),
+        proxy_secret: None,
         origins: vec!["https://c.example".into()],
         store: store::Store::open(dir).unwrap(),
         vault: vault::Vault::open(dir).unwrap(),
@@ -182,6 +183,94 @@ async fn private_pages() {
     }
     let body = form(&[("path", "a.md"), ("content", "x")]);
     assert_eq!(send(private_routes(e.app.clone()), post("/edit", FORM, body)).await.0, StatusCode::FORBIDDEN, "without csrf");
+}
+
+const SECRET: &str = "test-value-of-at-least-32-characters";
+
+fn env_with_secret() -> Env {
+    let mut e = env();
+    Arc::get_mut(&mut e.app).unwrap().proxy_secret = Some(SECRET.into());
+    e
+}
+
+fn with_secrets(mut request: Request<Body>, values: &[&str]) -> Request<Body> {
+    for value in values {
+        request.headers_mut().append("x-proxy-secret", value.parse().unwrap());
+    }
+    request
+}
+
+#[tokio::test]
+async fn private_port_requires_the_proxy_secret() {
+    let e = env_with_secret();
+    let token = e.token();
+    e.create(&token, "a.md", "x").await.unwrap();
+    let version = crate::util::content_version(&e.app.vault.read("a.md").unwrap().unwrap());
+    let csrf = crate::pages::csrf(&e.app);
+    let id = e.app.store.list()[0].id.clone();
+    let client = register(&e.app, "Agent", "http://localhost:1/cb").await;
+    let consent = authorization_query(client["client_id"].as_str().unwrap());
+    let gets = ["/", "/note/a.md", "/edit", "/delete?path=a.md", "/agents", &format!("/oauth/consent?{consent}")];
+    let posts = [
+        ("/edit", form(&[("csrf", &csrf), ("path", "b.md"), ("content", "y")])),
+        ("/delete", delete_form(&e.app, "a.md", &version)),
+        ("/agents/revoke", form(&[("csrf", &csrf), ("id", &id)])),
+        ("/agents/token", form(&[("csrf", &csrf), ("name", "intruder")])),
+        ("/oauth/consent", form(&[("csrf", &csrf), ("q", &consent), ("choice", "yes"), ("rights", "write")])),
+    ];
+    let wrong = "x".repeat(SECRET.len());
+    let prefix = &SECRET[..SECRET.len() - 1];
+    let refused: [&[&str]; 7] = [&[], &[""], &[&wrong], &[prefix], &[SECRET, SECRET], &[SECRET, &wrong], &[&wrong, SECRET]];
+    let status = async |request| send(private_routes(e.app.clone()), request).await;
+    for values in refused {
+        let mut requests: Vec<Request<Body>> = gets.iter().map(|path| as_owner(path)).collect();
+        requests.extend(posts.iter().map(|(path, body)| post(path, FORM, body.clone())));
+        // Neither an unknown path nor an unknown method tells which routes exist.
+        requests.push(as_owner("/nowhere"));
+        requests.push(Request::put("/agents").header("x-authentik-username", "moi").body(Body::empty()).unwrap());
+        // Refused before the body is read.
+        requests.push(post("/edit", FORM, "a".repeat(crate::MAX_BODY + 1)));
+        for request in requests {
+            let what = format!("{} {} with {} values", request.method(), request.uri().path(), values.len());
+            let (code, _, page) = status(with_secrets(request, values)).await;
+            assert_eq!(code, StatusCode::FORBIDDEN, "{what}");
+            assert!(!page.contains(SECRET), "{what}");
+        }
+    }
+    assert_eq!(e.app.store.list().len(), 1, "no token created or revoked");
+    assert!(e.app.vault.read("a.md").unwrap().is_some() && e.app.vault.read("b.md").unwrap().is_none());
+
+    for path in gets {
+        let (code, _, page) = status(with_secrets(as_owner(path), &[SECRET])).await;
+        assert_eq!(code, StatusCode::OK, "{path}");
+        assert!(!page.contains(SECRET), "{path}");
+        // The secret never replaces the identity.
+        let anonymous = Request::get(path).body(Body::empty()).unwrap();
+        assert_eq!(status(with_secrets(anonymous, &[SECRET])).await.0, StatusCode::FORBIDDEN, "{path}");
+    }
+    for (path, body) in posts {
+        let (code, _, _) = status(with_secrets(post(path, FORM, body), &[SECRET])).await;
+        assert!(code.is_success() || code.is_redirection(), "{path}: {code}");
+    }
+    // Neither the health check nor the agents' port asks for it (`create` above used `/mcp`).
+    let health = Request::get("/healthz").body(Body::empty()).unwrap();
+    assert_eq!(send(public_routes(e.app.clone()), health).await.0, StatusCode::OK);
+}
+
+#[test]
+fn proxy_secret_must_be_long_enough() {
+    let read = |value: &str| crate::proxy_secret(Some(value.into()));
+    assert_eq!(crate::proxy_secret(None), Ok(None));
+    assert_eq!(read(SECRET), Ok(Some(SECRET.to_string())));
+    assert_eq!(read(&"k".repeat(32)), Ok(Some("k".repeat(32))));
+    // Characters are counted, not bytes.
+    for short in [String::new(), " ".into(), "k".repeat(31), "é".repeat(16)] {
+        let error = read(&short).unwrap_err();
+        assert!(error.contains("PROXY_SECRET"), "{error}");
+        assert!(short.trim().is_empty() || !error.contains(&short), "the value is shown: {error}");
+    }
+    let not_text = std::os::unix::ffi::OsStringExt::from_vec(vec![0xff; 40]);
+    assert!(crate::proxy_secret(Some(not_text)).is_err(), "set but unreadable must not mean unset");
 }
 
 fn delete_form(app: &App, path: &str, version: &str) -> String {
@@ -848,6 +937,12 @@ async fn over_long_queries_are_refused() {
     assert!(search("nas NAS ".repeat(20)).await.unwrap().contains("projects/a.md"));
 }
 
+/// CPU time used by this thread: unlike a clock, a busy machine barely moves it.
+fn cpu_time() -> Duration {
+    let stat = fs::read_to_string("/proc/thread-self/schedstat").unwrap();
+    Duration::from_nanos(stat.split_whitespace().next().unwrap().parse().unwrap())
+}
+
 #[tokio::test]
 async fn large_front_matter_is_read_in_linear_time() {
     let env = env();
@@ -863,15 +958,20 @@ async fn large_front_matter_is_read_in_linear_time() {
     ] {
         fs::write(env.dir.join(format!("notes/projects/{name}.md")), content).unwrap();
     }
-    // The index is rebuilt from the notes at startup.
-    let start = Instant::now();
+    // The index is rebuilt from the notes at startup, on this thread: it parses all four.
+    // In a debug build: about 1.5 s when linear, 12 s when a long key is copied for each link,
+    // minutes when a continued value is read again for each line. 5 s leaves room on both sides.
+    let start = cpu_time();
     let app = open(&env.dir);
-    assert!(start.elapsed() < Duration::from_secs(3), "{:?}", start.elapsed());
+    let used = cpu_time() - start;
+    assert!(used < Duration::from_secs(5), "{used:?}");
+    // Pages are built on another thread, so only a clock can time them: about 0.2 s each. The
+    // parser is already judged above, so this limit only catches a page that hardly ever comes.
     for name in ["plain", "quoted", "items", "links"] {
         let start = Instant::now();
         let (status, _, _) = send(private_routes(app.clone()), as_owner(&format!("/note/projects/{name}.md"))).await;
         assert_eq!(status, StatusCode::OK);
-        assert!(start.elapsed() < Duration::from_secs(3), "{name}: {:?}", start.elapsed());
+        assert!(start.elapsed() < Duration::from_secs(20), "{name}: {:?}", start.elapsed());
     }
 }
 

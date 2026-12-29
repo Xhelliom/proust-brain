@@ -23,7 +23,7 @@ use axum::{
 };
 use hyper::server::conn::http1;
 use hyper_util::{rt::{TokioIo, TokioTimer}, service::TowerToHyperService};
-use std::{env, path::PathBuf, pin::pin, sync::Arc, time::Duration};
+use std::{env, ffi::OsString, path::PathBuf, pin::pin, sync::Arc, time::Duration};
 use tokio::{
     net::TcpListener,
     signal::unix::{SignalKind, signal},
@@ -34,6 +34,7 @@ use tokio::{
 pub const MAX_BODY: usize = 1024 * 1024;
 /// Enough for the unauthenticated OAuth requests, and for one connection's read buffer.
 const SMALL_BODY: usize = 64 * 1024;
+const MIN_SECRET: usize = 32;
 /// Together under 30 seconds: the longest an incomplete request stays open.
 const HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 const BODY_TIMEOUT: Duration = Duration::from_secs(15);
@@ -46,6 +47,8 @@ pub struct App {
     /// The owner's username, compared with the header set by the authentication proxy.
     pub owner: String,
     pub user_header: String,
+    /// When set, the proxy must also send it on every request of the private port.
+    pub proxy_secret: Option<String>,
     pub origins: Vec<String>,
     pub store: store::Store,
     pub vault: vault::Vault,
@@ -78,10 +81,20 @@ fn load() -> Result<App, String> {
         owner: required("OWNER")?,
         user_header: optional("USER_HEADER", "x-authentik-username").to_lowercase(),
         origins,
+        proxy_secret: proxy_secret(env::var_os("PROXY_SECRET"))?,
         store: store::Store::open(&data)?,
         vault: vault::Vault::open(&data)?,
         public_url,
     })
+}
+
+/// Set but too weak or unreadable is refused: it never means "no secret". The value is never quoted.
+fn proxy_secret(value: Option<OsString>) -> Result<Option<String>, String> {
+    match value.map(OsString::into_string) {
+        None => Ok(None),
+        Some(Ok(secret)) if secret.chars().count() >= MIN_SECRET => Ok(Some(secret)),
+        Some(_) => Err(format!("PROXY_SECRET must be at least {MIN_SECRET} characters of text")),
+    }
 }
 
 async fn stop() {
@@ -118,6 +131,8 @@ fn private_routes(app: Arc<App>) -> Router {
         .route("/agents/revoke", post(pages::revoke))
         .route("/agents/token", post(pages::create_token))
         .layer(from_fn_with_state(MAX_BODY, buffered))
+        // Last, so that it runs first and covers every route above, and unknown ones. Add routes above.
+        .layer(from_fn_with_state(app.clone(), pages::check_proxy))
         .with_state(app)
 }
 
@@ -187,6 +202,9 @@ async fn run() -> Result<(), String> {
         TcpListener::bind(&addr).await.map_err(|e| format!("{addr}: {e}"))
     };
     let (a, b) = (bind("PUBLIC_ADDR", "0.0.0.0:8080").await?, bind("PRIVATE_ADDR", "0.0.0.0:8081").await?);
+    if app.proxy_secret.is_none() {
+        eprintln!("warning: PROXY_SECRET is not set, so only network isolation protects the private port");
+    }
     eprintln!("proust-brain ready: {}", app.resource());
     tokio::join!(serve(a, public, PUBLIC_CONNECTIONS, stop()), serve(b, private, PRIVATE_CONNECTIONS, stop()));
     Ok(())
