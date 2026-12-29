@@ -169,6 +169,24 @@ The address is `https://brain.example.org/mcp`. An agent signs in with OAuth, wh
 only or read and write, or uses a token created on `https://brain.example.org/agents` (valid one
 year). Another agent that supports remote MCP servers only needs the address.
 
+To let your agent do the setup, replace the address and paste this to it:
+
+```text
+Add the remote MCP server https://brain.example.org/mcp under the name proust-brain, for my whole user
+account, not only this project. Sign in with OAuth, with read only access. Never ask me for a token
+and never print one in this chat. Do not fill in or approve the sign-in page yourself: tell me to
+choose "Read only" there, and wait for me. If you must be restarted to load the server, say so. Then
+check that it works by listing the notes.
+```
+
+### Claude
+
+A custom connector added on claude.ai with this address
+[also appears in Claude Code](https://code.claude.com/docs/en/mcp#use-mcp-servers-from-claude-ai)
+signed in with the same account, so do not add it twice. This needs a claude.ai subscription login in
+Claude Code, not an API key. claude.ai connects from Anthropic's servers: yours must be reachable
+from the Internet, on port 443.
+
 ### Claude Code
 
 With OAuth:
@@ -219,6 +237,48 @@ With a token, read from the `PROUST_BRAIN_TOKEN` environment variable:
 ```
 
 `opencode mcp list` shows whether it is connected.
+
+### Codex
+
+With OAuth:
+
+```sh
+codex mcp add proust-brain --url https://brain.example.org/mcp    # starts the sign-in
+codex mcp login proust-brain    # to sign in later
+```
+
+Over SSH, stop the first command once it shows the sign-in address (the server stays added), then run
+the second with `--no-browser`.
+
+With a token, read from the `PROUST_BRAIN_TOKEN` environment variable:
+
+```sh
+codex mcp add proust-brain --url https://brain.example.org/mcp \
+  --bearer-token-env-var PROUST_BRAIN_TOKEN
+```
+
+Both commands write to `~/.codex/config.toml`, which you can also edit yourself. Leave out the last
+line to use OAuth:
+
+```toml
+[mcp_servers.proust-brain]
+url = "https://brain.example.org/mcp"
+bearer_token_env_var = "PROUST_BRAIN_TOKEN"
+```
+
+`codex mcp list` shows how it signs in.
+
+### Standing instructions
+
+So that your agent thinks of using the memory, add this to its instruction file for all projects, such
+as `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` or `~/.config/opencode/AGENTS.md`:
+
+```markdown
+## Memory (proust-brain)
+
+- Before answering about my projects or machines, look in the memory.
+- If you have write access, offer to record lasting facts you learn.
+```
 
 ## Security
 
