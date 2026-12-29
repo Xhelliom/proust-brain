@@ -44,6 +44,23 @@ for agents"), press Edit, and paste in the "Importance" section of
 `/note/templates/project.md`, `service.md` and `machine.md` the same way, following
 [`seed/templates`](seed/templates).
 
+### What is recorded
+
+To tell later which notes are really used, the server counts how often each one is opened: when an
+agent reads it with `read`, and when you open it in the web interface. Search results, lists,
+`related`, `index.md`, edit forms and refused or missing notes are not counted. Nothing is ranked yet.
+
+It stores one total per note, day and reader (the connection's name, or you), with the note's path:
+no query text and no content. The totals are in `stats.db` in the data folder, never in Git. Daily
+totals are dropped after 400 days, and those of a note when you delete it in the web interface.
+
+A note's page shows how often it was opened in the last 30 days and when it was last opened, and
+"Usage" lists the most opened notes and those not opened in the last 90 days.
+
+If `stats.db` cannot be used, notes are still served and the server logs the first error. Removing the
+file only loses the statistics; if it is damaged, stop the server, remove `stats.db` and its
+`stats.db-wal` and `stats.db-shm` files, and start it again.
+
 ## Running it
 
 The image is published for amd64. `v0.1.1` is a pre-release and there is no `latest` tag, so give the
@@ -322,7 +339,7 @@ as `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` or `~/.config/opencode/AGENTS.md`
 - Secret detection is a safety net, not a guarantee: it looks for known formats in the content, the
   file name and the change summary. Do not store passwords here. If one got in, see
   [Purging a secret](#purging-a-secret).
-- Notes, their history and the index are readable by the user running the server only. Existing
+- Notes, their history, the index and the statistics are readable by the user running the server only. Existing
   volumes are tightened at startup.
 - Run a single instance, and back up the volume.
 

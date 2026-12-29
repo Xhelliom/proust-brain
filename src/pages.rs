@@ -26,7 +26,7 @@ a{color:var(--accent);text-underline-offset:.15em}:focus-visible{outline:3px sol
 .box,li{overflow-wrap:anywhere}.box{background:var(--panel);border:1px solid var(--line);border-radius:.5rem;padding:.75rem 1rem}\
 [role=alert]{border-color:var(--danger);color:var(--danger)}\
 .notes{list-style:none;padding:0}.notes li{padding:.6rem 0;border-bottom:1px solid var(--line)}.notes li>a,.notes strong{font-weight:700}\
-.notes span{color:var(--muted)}.notes form{margin-top:.4rem}li:has(>input){list-style:none}\
+.notes span,.usage{color:var(--muted)}.usage{font-size:.9rem}.notes form{margin-top:.4rem}li:has(>input){list-style:none}\
 label{display:block;margin:1rem 0;font-weight:700}.radio{display:flex;gap:.5rem;margin:.3rem 0;font-weight:400}input{accent-color:var(--accent)}\
 input[type=text],textarea{display:block;box-sizing:border-box;width:100%;font:inherit;font-weight:400;padding:.5rem .7rem;\
 background:var(--panel);color:var(--fg);border:1px solid var(--muted);border-radius:.45rem}\
@@ -51,16 +51,17 @@ pub fn page(status: StatusCode, title: &str, body: &str) -> Response {
         (header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"),
     ];
     // The section the page belongs to; `page` when it is the one the link opens.
-    let (notes, agents) = match title {
-        "Notes" => (" aria-current=\"page\"", ""),
-        "Connected agents" => ("", " aria-current=\"page\""),
-        "Connect an agent" => ("", " aria-current=\"true\""),
-        "Proust Brain" => ("", ""),
-        _ => (" aria-current=\"true\"", ""),
+    let (notes, agents, usage) = match title {
+        "Notes" => (" aria-current=\"page\"", "", ""),
+        "Connected agents" => ("", " aria-current=\"page\"", ""),
+        "Connect an agent" => ("", " aria-current=\"true\"", ""),
+        "Usage" => ("", "", " aria-current=\"page\""),
+        "Proust Brain" => ("", "", ""),
+        _ => (" aria-current=\"true\"", "", ""),
     };
     let doc = format!(
         "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">\
-         <title>{0}</title><style>{CSS}</style><header><nav aria-label=\"Main\"><a href=\"/\"{notes}>Notes</a><a href=\"/agents\"{agents}>Agents</a></nav></header>\
+         <title>{0}</title><style>{CSS}</style><header><nav aria-label=\"Main\"><a href=\"/\"{notes}>Notes</a><a href=\"/agents\"{agents}>Agents</a><a href=\"/usage\"{usage}>Usage</a></nav></header>\
          <main><h1>{0}</h1>{body}</main></html>",
         html(title)
     );
