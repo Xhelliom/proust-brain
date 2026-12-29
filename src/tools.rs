@@ -32,7 +32,8 @@ pub fn definitions(can_write: bool) -> Vec<Value> {
         "folder": { "type": "string", "description": "Folder, such as projects or homelab" },
         "type": { "type": "string", "description": "project, service or machine" },
         "status": { "type": "string", "description": "idea, active, paused, done or archived" },
-        "stack": { "type": "string", "description": "A technology, such as rust" }
+        "stack": { "type": "string", "description": "A technology, such as rust" },
+        "importance": { "type": "string", "description": "high, normal or low; normal includes notes without the field" }
     });
     let mut with_query = filters.clone();
     with_query["query"] = json!({ "type": "string", "description": "Keywords; accents and case are ignored" });
@@ -44,7 +45,7 @@ pub fn definitions(can_write: bool) -> Vec<Value> {
             "description": "Searches the notes for words and returns the best matches with excerpts. Then open the useful ones with read.",
             "inputSchema": schema(with_query, &["query"]) }),
         json!({ "name": "list", "title": "List", "annotations": read_only,
-            "description": "Lists notes with their status and summary, filtered by folder, type, status or technology.",
+            "description": "Lists notes with their status and summary, filtered by folder, type, status, technology or importance.",
             "inputSchema": schema(filters, &[]) }),
         json!({ "name": "read", "title": "Read", "annotations": read_only,
             "description": "Reads a whole note and returns its version, which write needs in order to replace it.",
@@ -110,11 +111,17 @@ fn need<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
 }
 
 fn filter(args: &Value) -> Filter<'_> {
-    Filter { folder: arg(args, "folder"), kind: arg(args, "type"), status: arg(args, "status"), stack: arg(args, "stack") }
+    Filter { folder: arg(args, "folder"), kind: arg(args, "type"), status: arg(args, "status"), stack: arg(args, "stack"), importance: arg(args, "importance") }
+}
+
+/// Shown only when it says something: most notes are of normal importance.
+pub fn level(item: &Item) -> String {
+    if item.importance == notes::NORMAL { String::new() } else { format!("importance: {}", item.importance) }
 }
 
 fn line(item: &Item) -> String {
-    let details: Vec<&str> = [item.status.as_str(), item.summary.as_str()].into_iter().filter(|x| !x.is_empty()).collect();
+    let level = level(item);
+    let details: Vec<&str> = [item.status.as_str(), level.as_str(), item.summary.as_str()].into_iter().filter(|x| !x.is_empty()).collect();
     if details.is_empty() { format!("- {}", item.path) } else { format!("- {} ({})", item.path, details.join(", ")) }
 }
 
@@ -285,6 +292,7 @@ fn edit(app: &App, who: &Connection, args: &Value) -> Result<String, String> {
                 let next = text.replacen(old, new, 1);
                 check_size(&next)?;
                 notes::check_front_matter(&next)?;
+                notes::check_importance(&next)?;
                 // Joining with the existing text can form a secret.
                 if notes::find_secret(text).is_none() {
                     refuse_secret(&next)?;
@@ -313,6 +321,7 @@ pub fn replace(app: &App, path: &str, author: &str, message: &str, content: &str
     refuse_secret_in_path(path)?;
     refuse_secret(content)?;
     notes::check_front_matter(content)?;
+    notes::check_importance(content)?;
     let mut next = content.to_string();
     if !next.ends_with('\n') {
         next.push('\n');

@@ -1,6 +1,7 @@
 ---
 type: project
 status: active # idea | active | paused | done | archived
+importance: # high | normal | low; leave empty when in doubt
 summary: One sentence saying what it is.
 alias: []
 stack: []

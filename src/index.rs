@@ -8,7 +8,7 @@ use std::{collections::HashSet, fs, os::unix::fs::OpenOptionsExt, path::Path};
 const SCHEMA: &str = "
 PRAGMA journal_mode = MEMORY;
 PRAGMA synchronous = OFF;
-CREATE TABLE notes (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, status TEXT NOT NULL, summary TEXT NOT NULL);
+CREATE TABLE notes (id INTEGER PRIMARY KEY, path TEXT NOT NULL UNIQUE, status TEXT NOT NULL, importance TEXT NOT NULL, summary TEXT NOT NULL);
 CREATE TABLE fields (note INTEGER NOT NULL, field TEXT NOT NULL, value TEXT NOT NULL);
 CREATE INDEX fields_note ON fields (note, field);
 CREATE TABLE names (name TEXT NOT NULL, note INTEGER NOT NULL, PRIMARY KEY (name, note)) WITHOUT ROWID;
@@ -17,11 +17,12 @@ CREATE TABLE links (note INTEGER NOT NULL, relation TEXT NOT NULL, target TEXT N
 CREATE INDEX links_target ON links (target);
 CREATE VIRTUAL TABLE fts USING fts5 (path, alias, summary, headings, body, content='', contentless_delete=1, tokenize='unicode61');
 ";
-/// Shared filters: ?1 folder, ?2 type, ?3 status, ?4 technology.
+/// Shared filters: ?1 folder, ?2 type, ?3 status, ?4 technology, ?5 importance.
 const FILTER: &str = "(?1 = '' OR substr(n.path, 1, length(?1)) = ?1)
  AND (?2 = '' OR EXISTS (SELECT 1 FROM fields c WHERE c.note = n.id AND c.field = 'type' AND c.value = ?2))
  AND (?3 = '' OR EXISTS (SELECT 1 FROM fields c WHERE c.note = n.id AND c.field = 'status' AND c.value = ?3))
- AND (?4 = '' OR EXISTS (SELECT 1 FROM fields c WHERE c.note = n.id AND c.field = 'stack' AND c.value = ?4))";
+ AND (?4 = '' OR EXISTS (SELECT 1 FROM fields c WHERE c.note = n.id AND c.field = 'stack' AND c.value = ?4))
+ AND (?5 = '' OR n.importance = ?5)";
 const MAX_EDGES: usize = 100;
 /// A search costs words × text read: both sides are bounded.
 const MAX_QUERY_CHARS: usize = 500;
@@ -37,6 +38,7 @@ pub struct Index {
 pub struct Item {
     pub path: String,
     pub status: String,
+    pub importance: String,
     pub summary: String,
 }
 
@@ -46,12 +48,13 @@ pub struct Filter<'a> {
     pub kind: &'a str,
     pub status: &'a str,
     pub stack: &'a str,
+    pub importance: &'a str,
 }
 
 impl Filter<'_> {
-    fn values(&self) -> [String; 4] {
+    fn values(&self) -> [String; 5] {
         let folder = self.folder.trim_matches('/');
-        [if folder.is_empty() { String::new() } else { format!("{folder}/") }, fold(self.kind), fold(self.status), fold(self.stack)]
+        [if folder.is_empty() { String::new() } else { format!("{folder}/") }, fold(self.kind), fold(self.status), fold(self.stack), fold(self.importance)]
     }
 }
 
@@ -73,7 +76,7 @@ pub enum Direction {
 }
 
 fn item(row: &Row) -> rusqlite::Result<Item> {
-    Ok(Item { path: row.get(0)?, status: row.get(1)?, summary: row.get(2)? })
+    Ok(Item { path: row.get(0)?, status: row.get(1)?, summary: row.get(2)?, importance: row.get(3)? })
 }
 
 fn text(e: rusqlite::Error) -> String {
@@ -136,21 +139,21 @@ impl Index {
     }
 
     fn matching(&self, expression: &str, filter: &Filter, limit: usize) -> Result<Vec<Item>, String> {
-        let [folder, kind, status, stack] = filter.values();
+        let [folder, kind, status, stack, importance] = filter.values();
         let sql = format!(
-            "SELECT n.path, n.status, n.summary FROM fts JOIN notes n ON n.id = fts.rowid WHERE fts MATCH ?5 AND {FILTER}
-             ORDER BY bm25(fts, 10.0, 10.0, 5.0, 5.0, 1.0), n.path LIMIT ?6"
+            "SELECT n.path, n.status, n.summary, n.importance FROM fts JOIN notes n ON n.id = fts.rowid WHERE fts MATCH ?6 AND {FILTER}
+             ORDER BY bm25(fts, 10.0, 10.0, 5.0, 5.0, 1.0), n.path LIMIT ?7"
         );
         let mut q = self.db.prepare_cached(&sql).map_err(text)?;
-        q.query_map(params![folder, kind, status, stack, expression, limit as i64], item).map_err(text)?.collect::<Result<_, _>>().map_err(text)
+        q.query_map(params![folder, kind, status, stack, importance, expression, limit as i64], item).map_err(text)?.collect::<Result<_, _>>().map_err(text)
     }
 
     /// Sorted by path, archived notes last.
     pub fn list(&self, filter: &Filter) -> Result<Vec<Item>, String> {
-        let [folder, kind, status, stack] = filter.values();
-        let sql = format!("SELECT n.path, n.status, n.summary FROM notes n WHERE {FILTER} ORDER BY n.status = 'archived', n.path");
+        let [folder, kind, status, stack, importance] = filter.values();
+        let sql = format!("SELECT n.path, n.status, n.summary, n.importance FROM notes n WHERE {FILTER} ORDER BY n.status = 'archived', n.path");
         let mut q = self.db.prepare_cached(&sql).map_err(text)?;
-        q.query_map(params![folder, kind, status, stack], item).map_err(text)?.collect::<Result<_, _>>().map_err(text)
+        q.query_map(params![folder, kind, status, stack, importance], item).map_err(text)?.collect::<Result<_, _>>().map_err(text)
     }
 
     /// Notes with this name: file name, path, title or alias.
@@ -165,14 +168,14 @@ impl Index {
     /// (relation, note) in a given direction.
     fn neighbours(&self, path: &str, outgoing: bool) -> Result<Vec<(String, Item)>, String> {
         let sql = if outgoing {
-            "SELECT DISTINCT b.path, b.status, b.summary, l.relation FROM notes a JOIN links l ON l.note = a.id
+            "SELECT DISTINCT b.path, b.status, b.summary, b.importance, l.relation FROM notes a JOIN links l ON l.note = a.id
              JOIN names m ON m.name = l.target JOIN notes b ON b.id = m.note WHERE a.path = ?1 AND b.id <> a.id ORDER BY l.relation, b.path"
         } else {
-            "SELECT DISTINCT b.path, b.status, b.summary, l.relation FROM notes a JOIN names m ON m.note = a.id
+            "SELECT DISTINCT b.path, b.status, b.summary, b.importance, l.relation FROM notes a JOIN names m ON m.note = a.id
              JOIN links l ON l.target = m.name JOIN notes b ON b.id = l.note WHERE a.path = ?1 AND b.id <> a.id ORDER BY l.relation, b.path"
         };
         let mut q = self.db.prepare_cached(sql).map_err(text)?;
-        q.query_map([path], |r| Ok((r.get(3)?, item(r)?))).map_err(text)?.collect::<Result<_, _>>().map_err(text)
+        q.query_map([path], |r| Ok((r.get(4)?, item(r)?))).map_err(text)?.collect::<Result<_, _>>().map_err(text)
     }
 
     /// Breadth-first; each relation is returned once. Every relation of `start` is returned, but only
@@ -252,9 +255,10 @@ fn delete(db: &Connection, path: &str) -> rusqlite::Result<()> {
 }
 
 fn insert(db: &Connection, note: &Note) -> rusqlite::Result<()> {
-    db.prepare_cached("INSERT INTO notes (path, status, summary) VALUES (?1, ?2, ?3)")?.execute(params![
+    db.prepare_cached("INSERT INTO notes (path, status, importance, summary) VALUES (?1, ?2, ?3, ?4)")?.execute(params![
         note.path,
         note.field("status"),
+        note.importance(),
         note.field("summary")
     ])?;
     let id = db.last_insert_rowid();

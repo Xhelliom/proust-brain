@@ -622,7 +622,7 @@ async fn unknown_parameters_are_refused() {
         assert!(refusal.starts_with("Unknown parameter: dossier. Accepted: "), "{name}: {refusal}");
     }
     let refusal = e.tool(&t, "list", json!({ "dossier": "essai" })).await.unwrap_err();
-    assert_eq!(refusal, "Unknown parameter: dossier. Accepted: folder, stack, status, type.");
+    assert_eq!(refusal, "Unknown parameter: dossier. Accepted: folder, importance, stack, status, type.");
     assert!(e.tool(&t, "read", json!({ "path": "projects/b.md" })).await.is_err(), "a refused write changes nothing");
     assert!(e.tool(&t, "read", json!({ "path": "projects/a.md" })).await.unwrap().contains("# A"), "a refused edit changes nothing");
 }
@@ -1123,4 +1123,110 @@ async fn navigation_marks_the_current_page_and_actions_stand_out() {
     let client = register(&e.app, "Claude", "https://claude.example/cb").await["client_id"].as_str().unwrap().to_string();
     let consent = private_page(&e, &format!("/oauth/consent?{}", authorization_query(&client))).await;
     assert!(consent.contains("value=\"yes\">Allow</button>") && consent.contains("value=\"no\" class=\"secondary\">Deny</button>"), "{consent}");
+}
+
+const LEVELS: &str = "importance: high, normal or low";
+
+fn levelled(level: &str) -> String {
+    format!("---\nstatus: active\nimportance: {level}\nsummary: Invented\n---\n# Note\nzebra")
+}
+
+#[tokio::test]
+async fn unknown_importance_is_refused_on_write() {
+    let e = env();
+    let t = e.token();
+    for (i, level) in ["high", "normal", "low", "", "\"low\" # why"].iter().enumerate() {
+        e.create(&t, &format!("ok-{i}.md"), &levelled(level)).await.unwrap();
+    }
+    for level in ["urgent", "High", "[high, low]", "[[low]]"] {
+        let refused = e.create(&t, "projects/a.md", &levelled(level)).await.unwrap_err();
+        assert!(refused.contains(LEVELS), "{level}: {refused}");
+    }
+    assert!(e.app.vault.read("projects/a.md").unwrap().is_none());
+
+    let edit = json!({ "path": "ok-0.md", "old_text": "importance: high", "new_text": "importance: urgent", "summary": "s" });
+    assert!(e.tool(&t, "edit", edit).await.unwrap_err().contains(LEVELS));
+    assert_eq!(e.app.vault.read("ok-0.md").unwrap().unwrap(), levelled("high") + "\n");
+
+    let body = form(&[("csrf", &crate::pages::csrf(&e.app)), ("path", "web.md"), ("version", ""), ("content", &levelled("urgent"))]);
+    let (status, _, page) = send(private_routes(e.app.clone()), post("/edit", FORM, body)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(page.contains(LEVELS), "{page}");
+    assert!(e.app.vault.read("web.md").unwrap().is_none());
+}
+
+#[tokio::test]
+async fn unknown_importance_on_disk_counts_as_normal() {
+    let e = env();
+    fs::write(e.dir.join("notes/old.md"), levelled("urgent")).unwrap();
+    let e2 = Env { dir: e.dir.clone(), app: open(&e.dir) };
+    let t = e2.token();
+    assert!(e2.tool(&t, "read", json!({ "path": "old.md" })).await.unwrap().contains("importance: urgent"));
+    for (name, args) in [("list", json!({ "importance": "normal" })), ("search", json!({ "query": "zebra", "importance": "normal" }))] {
+        let found = e2.tool(&t, name, args).await.unwrap();
+        assert!(found.contains("- old.md (active, Invented)"), "{name}: {found}");
+    }
+    assert_eq!(e2.tool(&t, "list", json!({ "importance": "high" })).await.unwrap(), "No notes.");
+}
+
+#[tokio::test]
+async fn importance_is_filtered_and_shown() {
+    let e = env();
+    let t = e.token();
+    e.create(&t, "high.md", &levelled("high")).await.unwrap();
+    e.create(&t, "normal.md", &levelled("normal")).await.unwrap();
+    e.create(&t, "none.md", "---\nstatus: active\nsummary: Invented\n---\n# Note\nzebra").await.unwrap();
+    e.create(&t, "low.md", &levelled("low").replace("active", "paused")).await.unwrap();
+
+    for query in [None, Some("zebra")] {
+        let name = if query.is_some() { "search" } else { "list" };
+        let call = async |mut args: Value| {
+            if let Some(q) = query {
+                args["query"] = q.into();
+            }
+            e.tool(&t, name, args).await.unwrap()
+        };
+        let paths = |out: &str| {
+            let mut found: Vec<String> = out.lines().filter_map(|l| l.strip_prefix("- ")?.split(' ').next().map(Into::into)).collect();
+            found.sort();
+            found
+        };
+        assert_eq!(paths(&call(json!({ "importance": "high" })).await), ["high.md"], "{name}");
+        assert_eq!(paths(&call(json!({ "importance": "low" })).await), ["low.md"], "{name}");
+        assert_eq!(paths(&call(json!({ "importance": "normal" })).await), ["none.md", "normal.md"], "{name}");
+        assert_eq!(paths(&call(json!({})).await).len(), 4, "{name}");
+        assert_eq!(paths(&call(json!({ "importance": "low", "status": "paused" })).await), ["low.md"], "{name}");
+        let both = call(json!({ "importance": "high", "status": "paused" })).await;
+        assert!(paths(&both).is_empty(), "{name}: {both}");
+    }
+
+    let index = e.tool(&t, "read", json!({ "path": "index.md" })).await.unwrap();
+    for out in [e.tool(&t, "list", json!({})).await.unwrap(), index] {
+        assert!(out.contains("- high.md (active, importance: high, Invented)"), "{out}");
+        assert!(out.contains("- low.md (paused, importance: low, Invented)"), "{out}");
+        assert!(out.contains("- normal.md (active, Invented)"), "{out}");
+        assert!(!out.contains("importance: normal"), "{out}");
+    }
+    for path in ["/", "/?q=zebra"] {
+        let page = private_page(&e, path).await;
+        assert!(page.contains("(active, importance: high)") && page.contains("(paused, importance: low)"), "{path}: {page}");
+        assert!(page.contains("normal.md</a> (active)<br>"), "{path}: {page}");
+        assert!(!page.contains("importance: normal"), "{path}");
+    }
+}
+
+#[tokio::test]
+async fn seeded_rules_and_templates_explain_importance() {
+    let e = env();
+    let rules = e.app.vault.read("AGENTS.md").unwrap().unwrap();
+    for level in ["`high`", "`normal`", "`low`"] {
+        assert!(rules.contains(level), "{level}");
+    }
+    let t = e.token();
+    for name in ["project", "service", "machine"] {
+        let template = e.app.vault.read(&format!("templates/{name}.md")).unwrap().unwrap();
+        assert!(template.contains("\nimportance:"), "{name}");
+        e.create(&t, &format!("{name}.md"), &template).await.unwrap();
+    }
+    assert!(!e.tool(&t, "list", json!({})).await.unwrap().contains("importance"));
 }

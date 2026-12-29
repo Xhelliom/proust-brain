@@ -9,6 +9,7 @@
 | Backup | Left to the volume | No remote repository, no SSH key |
 | Search and graph | SQLite (FTS5), rebuilt at every startup | Thousands of notes without another service |
 | Relations | Written in the notes' front matter | Exact, no LLM or extraction |
+| Importance | Optional `high`, `normal` or `low` in the front matter | How slowly an unread note should fade, for a later step; nothing fades yet |
 | Language | Rust | Always-on service: RAM matters |
 | Agent authentication | Built-in OAuth 2.1 with PKCE, or a manual token | A URL is enough to add the connector |
 | Human identity | Authentication proxy in front of the private port | No password to manage here |
@@ -49,6 +50,8 @@ Human ── auth proxy ──► port 8081: everything else (/, /note, /edit, /
   receive a request and the connections open on each port, and `/mcp` reads no body before the token
   is accepted. A route added to port 8080 must be added to the README's nginx example, which carries them.
 - Single instance: the index and Git assume one process (one replica, `Recreate`).
+- An `importance` other than the three is refused on write, but read as `normal` from disk: a hand
+  edit must not hide a note.
 - `write` requires the version that was read. `edit` requires the old passage to appear exactly once.
 - Agents cannot write `AGENTS.md`, `CLAUDE.md`, `GEMINI.md` or `README.md` (in any folder), nor `templates/`.
 - `index.md` is generated, it is not a file.

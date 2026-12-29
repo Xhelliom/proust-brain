@@ -30,6 +30,20 @@ depends_on: ["[[network]]"]
 
 Notes can be written in any language; search ignores case and Latin accents.
 
+### Importance
+
+A note may carry `importance: high`, `normal` or `low` in its front matter; without the field it is
+`normal`. It says how slowly the note should fade when nobody reads it, not how useful it is today.
+Nothing fades yet. `list` and `search` can filter on it, and lists show it when it is not `normal`.
+Any other value is refused on write; in a file already on disk, it counts as `normal`.
+
+The rules and templates are copied into an empty volume only, so an upgrade leaves yours as they are.
+To teach your agents the levels on an existing volume, open `AGENTS.md` in the web interface ("Rules
+for agents"), press Edit, and paste in the "Importance" section of
+[`seed/AGENTS.md`](seed/AGENTS.md). If you want the field in your templates too, edit
+`/note/templates/project.md`, `service.md` and `machine.md` the same way, following
+[`seed/templates`](seed/templates).
+
 ## Running it
 
 The image is published for amd64. `v0.1.1` is a pre-release and there is no `latest` tag, so give the
