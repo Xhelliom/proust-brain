@@ -12,13 +12,33 @@ use std::{collections::HashMap, sync::Arc};
 use url::{Host, Url};
 
 const FORM_TTL: u64 = 1800;
-const CSS: &str = "body{font:16px/1.5 system-ui,sans-serif;max-width:40rem;margin:3rem auto;padding:0 1rem;\
-background:Canvas;color:CanvasText;color-scheme:light dark}h1{font-size:1.5rem}h2{font-size:1.15rem;margin-top:2rem}\
-label{display:block;margin:.5rem 0}input[type=text]{font:inherit;padding:.4rem;width:100%;box-sizing:border-box}\
-.box,li{overflow-wrap:anywhere}button{font:inherit;padding:.5rem 1rem;margin:.75rem .5rem 0 0;cursor:pointer}code{overflow-wrap:anywhere}\
-li{margin:.5rem 0}textarea{font:14px/1.5 ui-monospace,monospace;width:100%;height:60vh;box-sizing:border-box}\
-pre{overflow:auto;padding:.75rem;border:1px solid GrayText;border-radius:.4rem}table{border-collapse:collapse;display:block;overflow:auto}\
-td,th{border:1px solid GrayText;padding:.3rem .6rem;text-align:left}.box{border:1px solid GrayText;border-radius:.4rem;padding:.75rem 1rem}";
+const CSS: &str = "\
+:root{color-scheme:light dark;--bg:#fafaf8;--panel:#fff;--fg:#1d2025;--muted:#5b616b;--line:#d9dbdf;--accent:#2557c2;--on:#fff;--danger:#b3261e}\
+@media (prefers-color-scheme:dark){:root{--bg:#15171a;--panel:#1e2126;--fg:#e3e5e8;--muted:#9ca3ad;--line:#383d45;--accent:#8fb3ff;--on:#10141c;--danger:#ff9b92}}\
+body{font:16px/1.6 system-ui,sans-serif;margin:0;padding:0 1rem 3rem;background:var(--bg);color:var(--fg)}\
+header,main{max-width:44rem;margin:0 auto}main{overflow-wrap:break-word}header{border-bottom:1px solid var(--line)}\
+nav{display:flex;gap:.25rem;padding:.6rem 0}nav a{padding:.35rem .8rem;border-radius:.45rem;color:var(--muted);text-decoration:none;font-weight:700}\
+nav a:hover{color:var(--fg)}nav a[aria-current]{background:var(--accent);color:var(--on)}\
+h1{font-size:1.6rem;line-height:1.25;margin:1.5rem 0 1rem;overflow-wrap:anywhere}h2{font-size:1.15rem;line-height:1.3;margin:2rem 0 .5rem}\
+a{color:var(--accent);text-underline-offset:.15em}:focus-visible{outline:3px solid var(--accent);outline-offset:2px}\
+.box,li{overflow-wrap:anywhere}.box{background:var(--panel);border:1px solid var(--line);border-radius:.5rem;padding:.75rem 1rem}\
+[role=alert]{border-color:var(--danger);color:var(--danger)}\
+.notes{list-style:none;padding:0}.notes li{padding:.6rem 0;border-bottom:1px solid var(--line)}.notes li>a,.notes strong{font-weight:700}\
+.notes span{color:var(--muted)}.notes form{margin-top:.4rem}li:has(>input){list-style:none}\
+label{display:block;margin:1rem 0;font-weight:700}.radio{display:flex;gap:.5rem;margin:.3rem 0;font-weight:400}input{accent-color:var(--accent)}\
+input[type=text],textarea{display:block;box-sizing:border-box;width:100%;font:inherit;font-weight:400;padding:.5rem .7rem;\
+background:var(--panel);color:var(--fg);border:1px solid var(--muted);border-radius:.45rem}\
+textarea{font:14px/1.5 ui-monospace,monospace;height:60vh}\
+button,.button{display:inline-block;font:inherit;font-weight:700;line-height:1.4;padding:.5rem 1.1rem;background:var(--accent);color:var(--on);\
+border:1px solid var(--accent);border-radius:.45rem;text-decoration:none;cursor:pointer}button:hover,.button:hover{filter:brightness(1.1)}\
+.secondary{background:var(--panel);color:var(--accent)}.danger{background:var(--panel);color:var(--danger);border-color:var(--danger)}\
+.actions{display:flex;flex-wrap:wrap;gap:.6rem}form>button{margin-top:.75rem}\
+code,pre{font-family:ui-monospace,monospace;font-size:.9em}code{background:var(--panel);border:1px solid var(--line);border-radius:.3rem;padding:0 .25em;overflow-wrap:anywhere}\
+pre{overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:.5rem;padding:.75rem 1rem}pre code{background:none;border:0;padding:0;overflow-wrap:normal}\
+blockquote{margin:1rem 0;padding-left:1rem;border-left:3px solid var(--line);color:var(--muted)}img{max-width:100%}\
+table{border-collapse:collapse;display:block;overflow:auto}td,th{border:1px solid var(--line);padding:.35rem .7rem;text-align:left}\
+th{background:var(--panel)}td code{overflow-wrap:normal}\
+.meta{display:table;width:100%;font-size:.9rem}.meta th{color:var(--muted);white-space:nowrap;width:1%}.meta td{overflow-wrap:anywhere}";
 
 pub fn page(status: StatusCode, title: &str, body: &str) -> Response {
     let headers = [
@@ -28,16 +48,25 @@ pub fn page(status: StatusCode, title: &str, body: &str) -> Response {
         (header::REFERRER_POLICY, "no-referrer"),
         (header::CONTENT_SECURITY_POLICY, "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'"),
     ];
+    // The section the page belongs to; `page` when it is the one the link opens.
+    let (notes, agents) = match title {
+        "Notes" => (" aria-current=\"page\"", ""),
+        "Connected agents" => ("", " aria-current=\"page\""),
+        "Connect an agent" => ("", " aria-current=\"true\""),
+        "Proust Brain" => ("", ""),
+        _ => (" aria-current=\"true\"", ""),
+    };
     let doc = format!(
         "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\">\
-         <title>{0}</title><style>{CSS}</style><nav><a href=\"/\">Notes</a> · <a href=\"/agents\">Agents</a></nav><h1>{0}</h1>{body}</html>",
+         <title>{0}</title><style>{CSS}</style><header><nav aria-label=\"Main\"><a href=\"/\"{notes}>Notes</a><a href=\"/agents\"{agents}>Agents</a></nav></header>\
+         <main><h1>{0}</h1>{body}</main></html>",
         html(title)
     );
     (status, headers, doc).into_response()
 }
 
 pub fn message(status: StatusCode, text: &str) -> Response {
-    page(status, "Proust Brain", &format!("<p>{}</p>", html(text)))
+    page(status, "Proust Brain", &format!("<p class=\"box\">{}</p>", html(text)))
 }
 
 pub fn check_user(app: &App, headers: &HeaderMap) -> Result<(), Response> {
@@ -65,8 +94,8 @@ pub fn check_form(app: &App, headers: &HeaderMap, form: &HashMap<String, String>
     Err(message(StatusCode::FORBIDDEN, "This form has expired. Go back and reload the page."))
 }
 
-const RIGHTS: &str = "<label><input type=\"radio\" name=\"rights\" value=\"read\" checked> Read only</label>\
-<label><input type=\"radio\" name=\"rights\" value=\"write\"> Read and write</label>";
+const RIGHTS: &str = "<label class=\"radio\"><input type=\"radio\" name=\"rights\" value=\"read\" checked> Read only</label>\
+<label class=\"radio\"><input type=\"radio\" name=\"rights\" value=\"write\"> Read and write</label>";
 
 fn host_of(uri: &str) -> String {
     Url::parse(uri).ok().and_then(|u| u.host_str().map(String::from)).unwrap_or_default()
@@ -107,7 +136,8 @@ pub async fn consent_form(State(app): State<Arc<App>>, headers: HeaderMap, RawQu
          <form method=\"post\" action=\"/oauth/consent\"><input type=\"hidden\" name=\"q\" value=\"{q}\">\
          <input type=\"hidden\" name=\"csrf\" value=\"{csrf}\">\
          <label>Name, used in the Git history<input type=\"text\" name=\"name\" maxlength=\"60\" value=\"{name}\"></label>\
-         {RIGHTS}<button name=\"choice\" value=\"yes\">Allow</button><button name=\"choice\" value=\"no\">Deny</button></form>",
+         {RIGHTS}<p class=\"actions\"><button name=\"choice\" value=\"yes\">Allow</button>\
+         <button name=\"choice\" value=\"no\" class=\"secondary\">Deny</button></p></form>",
         q = html(&raw),
         csrf = csrf(&app),
         name = html(&req.client.name),
@@ -152,7 +182,7 @@ fn connections_page(app: &App, notice: &str) -> Response {
             format!(
                 "<li><strong>{}</strong> ({})<br>{}. Created {}, expires {}.\
                  <form method=\"post\" action=\"/agents/revoke\"><input type=\"hidden\" name=\"csrf\" value=\"{token}\">\
-                 <button name=\"id\" value=\"{}\">Revoke</button></form></li>",
+                 <button name=\"id\" value=\"{}\" class=\"danger\">Revoke</button></form></li>",
                 html(&c.name),
                 if c.can_write { "read and write" } else { "read only" },
                 if c.origin.is_empty() { "Manual token".to_string() } else { format!("OAuth via {}", html(&c.origin)) },
@@ -162,7 +192,7 @@ fn connections_page(app: &App, notice: &str) -> Response {
             )
         })
         .collect();
-    let list = if list.is_empty() { "<p>No agent connected.</p>".to_string() } else { format!("<ul>{list}</ul>") };
+    let list = if list.is_empty() { "<p>No agent connected.</p>".to_string() } else { format!("<ul class=\"notes\">{list}</ul>") };
     let body = format!(
         "{notice}<p>Address to give to agents: <code>{}</code></p>{list}\
          <h2>Create a token</h2><p>For an agent that cannot sign in with OAuth. Valid for one year.</p>\
