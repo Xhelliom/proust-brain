@@ -12,6 +12,7 @@
 | Language | Rust | Always-on service: RAM matters |
 | Agent authentication | Built-in OAuth 2.1 with PKCE, or a manual token | A URL is enough to add the connector |
 | Human identity | Authentication proxy in front of the private port | No password to manage here |
+| Second check on that port | Optional secret shared with the proxy (`PROXY_SECRET`) | Network isolation is easy to get wrong and hard to check from here |
 
 Rejected: a remote Git repository as the database (slow, conflicts, external dependency), graph
 databases and LLM-built graphs (an extra service or a cost per note), embeddings (worth revisiting if
@@ -42,6 +43,8 @@ Human ── auth proxy ──► port 8081: everything else (/, /note, /edit, /
 
 - **The pages on port 8081 trust the identity header.** Only the authentication proxy may reach that
   port, never through an unauthenticated route. The README shows how to isolate it.
+  `PROXY_SECRET` is checked by one layer in front of the whole private router: add a route above it.
+  The health check and port 8080 never ask for it.
 - Rate limits and per-client limits are the reverse proxy's job. The server only bounds the time to
   receive a request and the connections open on each port, and `/mcp` reads no body before the token
   is accepted. A route added to port 8080 must be added to the README's nginx example, which carries them.
