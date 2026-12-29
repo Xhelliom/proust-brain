@@ -6,8 +6,8 @@ read, fix and delete them yourself.
 
 One container, one volume, a few MB of RAM. No LLM and no database to install.
 
-> **Prototype.** Not yet deployed in real conditions, and not independently security-reviewed.
-> Read the Security section before exposing it to the Internet.
+> **Prototype.** Its security was reviewed by an AI agent, not by an independent person, and it has not
+> been proven in real use. Read the [Security](#security) section before exposing it to the Internet.
 
 ## What it does
 
@@ -32,12 +32,21 @@ Notes can be written in any language; search ignores case and Latin accents.
 
 ## Running it
 
+The image is published for amd64. `v0.1.0` is a pre-release and there is no `latest` tag, so give the
+version number:
+
 ```sh
-docker build -t proust-brain .
 docker run -v brain:/data \
   -e PUBLIC_URL=https://brain.example.org \
   -e OWNER=my-username \
-  -p 127.0.0.1:8080:8080 -p 127.0.0.1:8081:8081 proust-brain
+  -p 127.0.0.1:8080:8080 -p 127.0.0.1:8081:8081 ghcr.io/xhelliom/proust-brain:v0.1.0
+```
+
+On another architecture, build the image from a clone of this repository, then use `proust-brain` as
+the image name, here and in the Compose example below:
+
+```sh
+docker build -t proust-brain .
 ```
 
 | Port | For | Protection |
@@ -131,7 +140,7 @@ a network of their own. With Docker Compose:
 ```yaml
 services:
   proust-brain:
-    build: .
+    image: ghcr.io/xhelliom/proust-brain:v0.1.0
     environment: { PUBLIC_URL: "https://brain.example.org", OWNER: my-username }
     volumes: ["brain:/data"]
     networks: [brain]            # no "ports"
