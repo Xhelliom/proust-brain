@@ -36,9 +36,9 @@ fn link(path: &str) -> String {
 fn items(list: &[Item]) -> String {
     let row = |i: &Item| {
         let status = if i.status.is_empty() { String::new() } else { format!(" ({})", html(&i.status)) };
-        format!("<li>{}{status}<br>{}</li>", link(&i.path), html(&i.summary))
+        format!("<li>{}{status}<br><span>{}</span></li>", link(&i.path), html(&i.summary))
     };
-    format!("<ul>{}</ul>", list.iter().map(row).collect::<String>())
+    format!("<ul class=\"notes\">{}</ul>", list.iter().map(row).collect::<String>())
 }
 
 /// Checks the identity, then works off the event loop.
@@ -115,10 +115,10 @@ pub async fn show(State(app): State<Arc<App>>, headers: HeaderMap, Path(path): P
                 format!("<li>{} → {} → {}</li>", name(&e.from), html(&e.relation), name(&e.to))
             })
             .collect();
-        let delete = if notes::is_content(&path) { format!(" · <a href=\"/delete?path={}\">Delete</a>", encode(&path)) } else { String::new() };
-        let mut body = format!("<p><a href=\"/edit?path={}\">Edit</a>{delete}</p>", encode(&path));
+        let delete = if notes::is_content(&path) { format!("<a href=\"/delete?path={}\" class=\"button danger\">Delete</a>", encode(&path)) } else { String::new() };
+        let mut body = format!("<p class=\"actions\"><a href=\"/edit?path={}\" class=\"button\">Edit</a>{delete}</p>", encode(&path));
         if !meta.is_empty() {
-            body += &format!("<table>{meta}</table>");
+            body += &format!("<table class=\"meta\">{meta}</table>");
         }
         body += &render(&index, notes::body(&text));
         if !relations.is_empty() {
@@ -242,7 +242,8 @@ pub async fn delete_form(State(app): State<Arc<App>>, headers: HeaderMap, Query(
             "<p>Delete {}? Its content stays in the Git history.</p>{backlinks}\
              <form method=\"post\" action=\"/delete\"><input type=\"hidden\" name=\"csrf\" value=\"{}\">\
              <input type=\"hidden\" name=\"version\" value=\"{}\"><input type=\"hidden\" name=\"path\" value=\"{}\">\
-             <button>Delete</button> <a href=\"/note/{}\">Cancel</a></form>",
+             <p class=\"actions\"><button class=\"danger\">Delete</button>\
+             <a href=\"/note/{}\" class=\"button secondary\">Cancel</a></p></form>",
             link(&path),
             csrf(app),
             content_version(&text),
