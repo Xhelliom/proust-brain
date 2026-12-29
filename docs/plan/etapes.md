@@ -170,14 +170,38 @@ Relire la sécurité, corriger, puis publier v0.1.0 en pre-release.
   - [x] Every secret format already covered by a test is still refused, in the content, the file name and the change summary
   - [x] An existing note with such a line can be edited by an agent and from the web page
 
-### Not in a lot
+### Lot — Première release (launched, one at a time)
 
-- **Publier la v0.1.0 en pre-release et démarrer l’image publiée** — backlog
+- **Publier la v0.1.0 en pre-release et démarrer l’image publiée** — done
   - after: Revue de sécurité avant la première release
 
-  Phase « Sécurité et première release » de la roadmap. Une fois la revue de sécurité close et ses corrections fusionnées : publier la release GitHub v0.1.0 en pre-release, sans tag latest, ce qui déclenche .github/workflows/release.yml, jamais exécuté à ce jour. Puis télécharger l’image publiée et la démarrer sur un volume vide, à côté de l’essai local, sans le toucher. Publier est un geste public : demander l’accord de l’opérateur juste avant. Dépôt public : aucun nom de projet, de machine ni de domaine dans les notes de version.
+  Phase « Sécurité et première release » de la roadmap. La revue, les corrections et leur vérification sont terminées.
+  
+  Accord : publier est un geste public. Le lot qui porte cette carte n'est lancé qu'avec l'accord explicite de l'opérateur ; son lancement vaut cet accord, pour la v0.1.0 en pre-release et rien d'autre.
+  
+  - Vérifie que la branche principale est celle de GitHub, puis crée la release v0.1.0 dessus, cochée pre-release. Elle déclenche .github/workflows/release.yml, jamais exécuté à ce jour.
+  - Notes de version en anglais, courtes : ce que fait le projet, comment démarrer l'image, limites connues (pre-release, image amd64, à placer derrière un proxy qui authentifie, port privé à isoler). Aucun nom de projet, de machine, de domaine, ni détail de faille, ni lien de session.
+  - Suis le workflow. S'il échoue pour une cause passagère, relance-le une fois. Sinon arrête-toi et explique ; ne supprime ni la release ni l'étiquette, et ne publie pas d'autre version.
+  - Télécharge l'image publiée, sans être connecté au registre, et démarre-la sur un volume vide sur 127.0.0.1, à côté de l'essai local, sans toucher à ce dernier. Si le téléchargement est refusé parce que le paquet est privé, ne change pas sa visibilité : dis-le, c'est un geste de l'opérateur.
+  - Supprime l'instance et le volume jetables à la fin.
+  
+  Aucun commit ni PR, aucun fichier laissé dans le dossier de travail.
 
-  - [ ] La release v0.1.0 existe en pre-release, sans tag latest
-  - [ ] Le workflow de release a réussi
-  - [ ] L’image publiée se télécharge et démarre sur un volume vide, et /healthz répond ok
-  - [ ] L’essai local n’a pas été modifié
+  - [x] La release v0.1.0 existe en pre-release, sans tag latest
+  - [x] Le workflow de release a réussi
+  - [x] L’image publiée se télécharge sans connexion et démarre sur un volume vide, et /healthz répond ok ; ou le refus pour paquet privé est signalé
+  - [x] L’essai local n’a pas été modifié
+
+### Not in a lot
+
+- **Start from the published image in the README** — backlog
+
+  v0.1.0 is published as a pre-release and `ghcr.io/xhelliom/proust-brain:v0.1.0` (amd64) can be pulled without logging in, but the “Running it” section of README.md only offers `docker build`. Start from the published image first, with its version number (there is no `latest` tag), and keep the local build as the second choice, needed outside amd64.
+  
+  Also make the security status accurate: the code was reviewed by an AI agent, not by an independent person, and has not been proven in real use. Give no finding detail and do not add the review document to the repository.
+  
+  Change README.md only, in English. No personal data, no session link.
+
+  - [ ] The README command, copied as is apart from the address and the user name, starts the image on an empty volume and /healthz answers ok
+  - [ ] The README says who reviewed the security, without overstating it
+  - [ ] Only README.md changes
