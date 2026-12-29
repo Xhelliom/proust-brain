@@ -32,14 +32,15 @@ Notes can be written in any language; search ignores case and Latin accents.
 
 ## Running it
 
-The image is published for amd64. `v0.1.0` is a pre-release and there is no `latest` tag, so give the
+The image is published for amd64. `v0.1.1` is a pre-release and there is no `latest` tag, so give the
 version number:
 
 ```sh
 docker run -v brain:/data \
   -e PUBLIC_URL=https://brain.example.org \
   -e OWNER=my-username \
-  -p 127.0.0.1:8080:8080 -p 127.0.0.1:8081:8081 ghcr.io/xhelliom/proust-brain:v0.1.0
+  -e PROXY_SECRET \
+  -p 127.0.0.1:8080:8080 -p 127.0.0.1:8081:8081 ghcr.io/xhelliom/proust-brain:v0.1.1
 ```
 
 On another architecture, build the image from a clone of this repository, then use `proust-brain` as
@@ -72,10 +73,10 @@ the process is serving requests.
 
 **Set `PROXY_SECRET` everywhere**, even where port 8081 is isolated. With it, every request on that
 port must carry the same value in the `X-Proxy-Secret` header as well as the username, or gets 403.
-Generate one with `openssl rand -hex 32`, give it to proust-brain (`-e PROXY_SECRET`, or
-`environment` with Compose) and to the proxy, as in the [example](#reverse-proxy), and keep both
-copies private. The server does not start if it is set but empty or too short. Without it, a warning
-is printed at startup.
+Generate one with `openssl rand -hex 32` and export it as `PROXY_SECRET` before `docker run` (with
+Compose, a `.env` file also works): the examples pass it on. Give the same value to the proxy, as in
+its [example](#reverse-proxy), and keep both copies private. The server does not start if it is set
+but empty or too short. Without it, a warning is printed at startup.
 
 ## Reverse proxy
 
@@ -151,8 +152,11 @@ a network of their own. With Docker Compose:
 ```yaml
 services:
   proust-brain:
-    image: ghcr.io/xhelliom/proust-brain:v0.1.0
-    environment: { PUBLIC_URL: "https://brain.example.org", OWNER: my-username }
+    image: ghcr.io/xhelliom/proust-brain:v0.1.1
+    environment:
+      PUBLIC_URL: "https://brain.example.org"
+      OWNER: my-username
+      PROXY_SECRET: "${PROXY_SECRET:?}"   # from your shell or a .env file
     volumes: ["brain:/data"]
     networks: [brain]            # no "ports"
   proxy:
