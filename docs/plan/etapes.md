@@ -250,7 +250,7 @@ Déployer derrière le proxy d'authentification, puis connecter Claude en lectur
 
 ### Lot — Prompts de connexion (launched, one at a time)
 
-- **Add copy-paste prompts to connect an agent to the README** — review
+- **Add copy-paste prompts to connect an agent to the README** — done
 
   Let someone connect their coding agent by pasting one prompt, instead of adapting commands by hand. Only `README.md` changes, in its "Connecting an agent" section.
   
@@ -261,9 +261,9 @@ Déployer derrière le proxy d'authentification, puis connecter Claude en lectur
   
   Keep it short, in the README's plain style, with the example domain already used there. Use a throwaway configuration folder for any trial. The repository is public: no personal data, address or machine name.
 
-  - [ ] One prompt can be pasted as is after replacing the address
-  - [ ] The Codex commands match the current official documentation
-  - [ ] Only README.md changes, with no personal data
+  - [x] One prompt can be pasted as is after replacing the address
+  - [x] The Codex commands match the current official documentation
+  - [x] Only README.md changes, with no personal data
 
 ### Lot — Double vérification de la page web (planned, one at a time)
 
