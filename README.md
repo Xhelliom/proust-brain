@@ -86,7 +86,7 @@ file only loses the statistics; if it is damaged, stop the server, remove `stats
 
 ## Running it
 
-The image is published for amd64. `v0.1.1` is a pre-release and there is no `latest` tag, so give the
+The image is published for amd64. `v0.1.2` is a pre-release and there is no `latest` tag, so give the
 version number:
 
 ```sh
@@ -94,7 +94,7 @@ docker run -v brain:/data \
   -e PUBLIC_URL=https://brain.example.org \
   -e OWNER=my-username \
   -e PROXY_SECRET \
-  -p 127.0.0.1:8080:8080 -p 127.0.0.1:8081:8081 ghcr.io/xhelliom/proust-brain:v0.1.1
+  -p 127.0.0.1:8080:8080 -p 127.0.0.1:8081:8081 ghcr.io/xhelliom/proust-brain:v0.1.2
 ```
 
 On another architecture, build the image from a clone of this repository, then use `proust-brain` as
@@ -206,7 +206,7 @@ a network of their own. With Docker Compose:
 ```yaml
 services:
   proust-brain:
-    image: ghcr.io/xhelliom/proust-brain:v0.1.1
+    image: ghcr.io/xhelliom/proust-brain:v0.1.2
     environment:
       PUBLIC_URL: "https://brain.example.org"
       OWNER: my-username
