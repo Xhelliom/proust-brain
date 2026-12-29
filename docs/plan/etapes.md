@@ -307,9 +307,9 @@ Déployer derrière le proxy d'authentification, puis connecter Claude en lectur
 
 Les agents notent seuls ce qu'ils apprennent ; un tri régulier garde ce qui compte et laisse redescendre le reste.
 
-### Lot — Carnet, importance et compteur (planned, one at a time)
+### Lot — Carnet, importance et compteur (launched, one at a time)
 
-- **Let agents jot down facts in a journal** — backlog
+- **Let agents jot down facts in a journal** — done
   - after: Count how often notes are opened
 
   Let agents with write access record what they learn without asking each time, in a journal kept apart from the notes. A later step will sort it into the notes.
@@ -326,12 +326,12 @@ Les agents notent seuls ce qu'ils apprennent ; un tri régulier garde ce qui com
   
   Use invented notes only, in a throwaway data folder. The repository is public, in English: no personal data, address or machine name anywhere, including the report.
 
-  - [ ] A read-only connection sees neither the tool nor the instruction to record
-  - [ ] Concurrent writes, forged lines, secrets, duplicates and the daily cap are tested
-  - [ ] Search marks journal lines as unsorted and ranks them after the notes; list and index.md leave them out
-  - [ ] A real agent records a fact mentioned in passing in an invented conversation, and does not record trivia; the trial is described in the report
-  - [ ] cargo test and clippy pass
-- **Count how often notes are opened** — backlog
+  - [x] A read-only connection sees neither the tool nor the instruction to record
+  - [x] Concurrent writes, forged lines, secrets, duplicates and the daily cap are tested
+  - [x] Search marks journal lines as unsorted and ranks them after the notes; list and index.md leave them out
+  - [x] A real agent records a fact mentioned in passing in an invented conversation, and does not record trivia; the trial is described in the report
+  - [x] cargo test and clippy pass
+- **Count how often notes are opened** — done
   - after: Give each note an importance level
 
   Record which notes are really used, so that a later step can rank them on facts. Nothing is ranked yet.
@@ -347,11 +347,11 @@ Les agents notent seuls ce qu'ils apprennent ; un tri régulier garde ce qui com
   
   Use invented notes only, in a throwaway data folder. The repository is public, in English: no personal data, address or machine name anywhere, including the report.
 
-  - [ ] Counts survive a restart and follow the rules above, with tests
-  - [ ] A missing, locked or damaged statistics file does not stop the server or a read
-  - [ ] The page and the note show the figures, readable in light and dark and on a phone
-  - [ ] cargo test and clippy pass
-- **Give each note an importance level** — backlog
+  - [x] Counts survive a restart and follow the rules above, with tests
+  - [x] A missing, locked or damaged statistics file does not stop the server or a read
+  - [x] The page and the note show the figures, readable in light and dark and on a phone
+  - [x] cargo test and clippy pass
+- **Give each note an importance level** — done
 
   Add an optional `importance` field to the front matter: `high`, `normal` or `low`; absent means `normal`. It says how slowly a note should fade when nobody reads it, not how useful it is today. Nothing fades yet: a later step will use it.
   
@@ -364,7 +364,7 @@ Les agents notent seuls ce qu'ils apprennent ; un tri régulier garde ce qui com
   
   Use invented notes only, in a throwaway data folder. The repository is public, in English: no personal data, address or machine name anywhere, including the report.
 
-  - [ ] A wrong value is refused on write and tolerated on disk, with tests
-  - [ ] The filter works in list and search, notes without the field counting as normal
-  - [ ] The seed rules explain the three levels in a few lines
-  - [ ] cargo test and clippy pass
+  - [x] A wrong value is refused on write and tolerated on disk, with tests
+  - [x] The filter works in list and search, notes without the field counting as normal
+  - [x] The seed rules explain the three levels in a few lines
+  - [x] cargo test and clippy pass

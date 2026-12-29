@@ -11,7 +11,8 @@ One container, one volume, a few MB of RAM. No LLM and no database to install.
 
 ## What it does
 
-- **MCP tools**: `search`, `list`, `read`, `related`, `edit`, `write`.
+- **MCP tools**: `search`, `list`, `read`, `related`, `edit`, `write`, `remember`.
+- **Journal**: agents with write access record facts as they learn them, apart from your notes.
 - **Graph**: relations are declared in the notes' front matter, and `related` follows them both ways.
   For example: "what depends on this machine?" Beyond the first level, it only chains `hosted_on` and
   `depends_on`.
@@ -29,6 +30,59 @@ depends_on: ["[[network]]"]
 ```
 
 Notes can be written in any language; search ignores case and Latin accents.
+
+### Importance
+
+A note may carry `importance: high`, `normal` or `low` in its front matter; without the field it is
+`normal`. It says how slowly the note should fade when nobody reads it, not how useful it is today.
+Nothing fades yet. `list` and `search` can filter on it, and lists show it when it is not `normal`.
+Any other value is refused on write; in a file already on disk, it counts as `normal`.
+
+The rules and templates are copied into an empty volume only, so an upgrade leaves yours as they are.
+To teach your agents the levels on an existing volume, open `AGENTS.md` in the web interface ("Rules
+for agents"), press Edit, and paste in the "Importance" section of
+[`seed/AGENTS.md`](seed/AGENTS.md). If you want the field in your templates too, edit
+`/note/templates/project.md`, `service.md` and `machine.md` the same way, following
+[`seed/templates`](seed/templates).
+
+### Journal
+
+An agent with write access records what it learns with `remember`, without asking you each time:
+decisions, causes of failures and their fixes, changes to a project or machine, your preferences. It
+takes a `fact` (500 characters at most) and optionally what it is `about`. A read-only agent has
+neither the tool nor the instruction to use it.
+
+Each fact is one line in the day's file, `journal/YYYY-MM-DD.md` (UTC), signed by the server with the
+time and the connection's name, with one Git commit. Secret detection applies, the same fact about the
+same thing is written once a day, and a day holds 200 lines.
+
+The journal is not part of the notes. `search` shows its lines after the notes, marked as unsorted;
+`read` opens a day; `list`, `index.md` and the reports of isolated notes and missing links leave it
+out. The "Journal" page of the web interface shows it newest first; open a day there to correct or
+remove lines. Sorting it into the notes is not automated yet.
+
+Agents cannot write or edit files under `journal/` otherwise. If you already had notes in a folder of
+that name, move them elsewhere: they are now treated as journal files.
+
+An agent decides what to record, so read the journal now and then. To teach an existing volume's
+`AGENTS.md` about it, paste in the "Journal" section of [`seed/AGENTS.md`](seed/AGENTS.md).
+
+### What is recorded
+
+To tell later which notes are really used, the server counts how often each one is opened: when an
+agent reads it with `read`, and when you open it in the web interface. Search results, lists,
+`related`, `index.md`, edit forms and refused or missing notes are not counted. Nothing is ranked yet.
+
+It stores one total per note, day and reader (the connection's name, or you), with the note's path:
+no query text and no content. The totals are in `stats.db` in the data folder, never in Git. Daily
+totals are dropped after 400 days, and those of a note when you delete it in the web interface.
+
+A note's page shows how often it was opened in the last 30 days and when it was last opened, and
+"Usage" lists the most opened notes and those not opened in the last 90 days.
+
+If `stats.db` cannot be used, notes are still served and the server logs the first error. Removing the
+file only loses the statistics; if it is damaged, stop the server, remove `stats.db` and its
+`stats.db-wal` and `stats.db-shm` files, and start it again.
 
 ## Running it
 
@@ -293,7 +347,8 @@ as `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` or `~/.config/opencode/AGENTS.md`
 ## Memory (proust-brain)
 
 - Before answering about my projects or machines, look in the memory.
-- If you have write access, offer to record lasting facts you learn.
+- If you have write access, record lasting facts with `remember` as you learn them, without asking.
+- Edit the notes themselves only when I ask.
 ```
 
 ## Security
@@ -308,7 +363,7 @@ as `~/.claude/CLAUDE.md`, `~/.codex/AGENTS.md` or `~/.config/opencode/AGENTS.md`
 - Secret detection is a safety net, not a guarantee: it looks for known formats in the content, the
   file name and the change summary. Do not store passwords here. If one got in, see
   [Purging a secret](#purging-a-secret).
-- Notes, their history and the index are readable by the user running the server only. Existing
+- Notes, their history, the index and the statistics are readable by the user running the server only. Existing
   volumes are tightened at startup.
 - Run a single instance, and back up the volume.
 

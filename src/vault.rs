@@ -70,6 +70,14 @@ impl Vault {
         notes::read_file(&self.dir, path)
     }
 
+    /// Paths of the journal's days, newest first.
+    pub fn journal_days(&self) -> Vec<String> {
+        let _guard = self.lock();
+        let mut days = notes::journal_paths(&self.dir);
+        days.reverse();
+        days
+    }
+
     /// `change` receives the current content (`None` if the note does not exist) and returns the new one, or a refusal.
     pub fn write(
         &self,
@@ -104,7 +112,7 @@ impl Vault {
     /// Removes a note, provided it has not changed since `version`. Its content stays in the history.
     pub fn delete(&self, path: &str, author: &str, message: &str, version: &str) -> Result<(), String> {
         if !notes::is_content(path) {
-            return Err(format!("{path} is a rules file, a template or the index: it cannot be deleted."));
+            return Err(format!("{path} is a rules file, a template, part of the journal or the index: it cannot be deleted."));
         }
         let mut index = self.lock();
         let current = notes::read_file(&self.dir, path)?.ok_or_else(|| format!("{path} does not exist."))?;

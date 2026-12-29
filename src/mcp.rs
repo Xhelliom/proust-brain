@@ -131,7 +131,7 @@ async fn legacy(app: &Arc<App>, who: Connection, id: &Value, method: &str, param
                 "protocolVersion": version,
                 "capabilities": { "tools": {} },
                 "serverInfo": server_info(),
-                "instructions": tools::INSTRUCTIONS,
+                "instructions": tools::instructions(who.can_write),
             }))
         }
         "ping" => reply(id, json!({})),
@@ -149,7 +149,7 @@ async fn modern(app: &Arc<App>, who: Connection, id: &Value, method: &str, param
         "server/discover" => json!({
             "supportedVersions": std::iter::once(MODERN).chain(LEGACY).collect::<Vec<_>>(),
             "capabilities": { "tools": {} },
-            "instructions": tools::INSTRUCTIONS,
+            "instructions": tools::instructions(who.can_write),
             "ttlMs": TOOLS_TTL_MS,
             "cacheScope": "private",
         }),

@@ -4,6 +4,7 @@ mod mcp;
 mod notes;
 mod oauth;
 mod pages;
+mod stats;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -52,6 +53,7 @@ pub struct App {
     pub origins: Vec<String>,
     pub store: store::Store,
     pub vault: vault::Vault,
+    pub stats: stats::Stats,
 }
 
 impl App {
@@ -84,6 +86,7 @@ fn load() -> Result<App, String> {
         proxy_secret: proxy_secret(env::var_os("PROXY_SECRET"))?,
         store: store::Store::open(&data)?,
         vault: vault::Vault::open(&data)?,
+        stats: stats::Stats::open(&data),
         public_url,
     })
 }
@@ -124,6 +127,8 @@ fn private_routes(app: Arc<App>) -> Router {
     Router::new()
         .route("/", get(web::home))
         .route("/note/{*path}", get(web::show))
+        .route("/usage", get(web::usage))
+        .route("/journal", get(web::journal))
         .route("/edit", get(web::edit_form).post(web::save))
         .route("/delete", get(web::delete_form).post(web::delete))
         .route("/oauth/consent", get(pages::consent_form).post(pages::consent_decide))

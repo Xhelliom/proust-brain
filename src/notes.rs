@@ -11,10 +11,15 @@ pub const INDEX: &str = "index.md";
 /// Instructions some agents load on their own, from any folder: reserved for the human.
 const PROTECTED: [&str; 6] = ["agents.md", "agents.override.md", "claude.md", "claude.local.md", "gemini.md", "readme.md"];
 const TEMPLATES_DIR: &str = "templates/";
+/// Facts recorded by agents, one file a day, not yet sorted into the notes.
+const JOURNAL_DIR: &str = "journal/";
 /// Relation given to links in the text, as opposed to those in the front matter.
 const MENTION: &str = "mentions";
 /// A relation name is copied for every link under it: its length is bounded.
 const MAX_RELATION_CHARS: usize = 64;
+/// How slowly a note should fade when nobody reads it. An absent field means `NORMAL`.
+const IMPORTANCE: [&str; 3] = ["high", NORMAL, "low"];
+pub const NORMAL: &str = "normal";
 
 pub struct Note {
     pub path: String,
@@ -29,6 +34,11 @@ impl Note {
 
     pub fn field(&self, key: &str) -> &str {
         self.meta.get(key).and_then(|v| v.first()).map_or("", String::as_str)
+    }
+
+    /// A value written by hand that is not one of the three counts as `NORMAL`.
+    pub fn importance(&self) -> &str {
+        Some(self.field("importance")).filter(|v| IMPORTANCE.contains(v)).unwrap_or(NORMAL)
     }
 
     fn headings(&self) -> impl Iterator<Item = &str> {
@@ -122,10 +132,35 @@ pub fn check_writable(path: &str) -> Result<(), String> {
     if PROTECTED.contains(&file.as_str()) || fold(path).starts_with(TEMPLATES_DIR) {
         return Err(format!("{path} is protected: only the owner can change it, in the web interface."));
     }
+    // Only the server writes there, so that the author of a line can be trusted.
+    if is_journal(path) {
+        return Err(format!("{path} belongs to the journal: add to it with remember. Only the owner can change it, in the web interface."));
+    }
     Ok(())
 }
 
-/// An actual note: not a rules file, a template or the index.
+pub fn is_journal(path: &str) -> bool {
+    fold(path).starts_with(JOURNAL_DIR)
+}
+
+pub fn journal_day(date: &str) -> String {
+    format!("{JOURNAL_DIR}{date}.md")
+}
+
+/// One line of the journal. Every part must hold on one line; `|` only separates them, except in
+/// the fact, which comes last.
+pub fn journal_line(time: u64, name: &str, about: &str, fact: &str) -> String {
+    let field = |text: &str| if text.is_empty() { "-".to_string() } else { text.replace('|', "/") };
+    format!("- {:02}:{:02} UTC | {} | {} | {fact}", time % 86_400 / 3600, time % 3600 / 60, field(name), field(about))
+}
+
+/// (time, name, about, fact) of a line written by `journal_line`.
+pub fn journal_entry(line: &str) -> Option<[&str; 4]> {
+    let mut parts = line.strip_prefix("- ")?.splitn(4, " | ");
+    Some([parts.next()?, parts.next()?, parts.next()?, parts.next()?])
+}
+
+/// An actual note: not a rules file, a template, the journal or the index.
 pub fn is_content(path: &str) -> bool {
     check_writable(path).is_ok()
 }
@@ -149,9 +184,18 @@ pub fn read_file(root: &Path, path: &str) -> Result<Option<String>, String> {
 
 /// Sorted paths of the actual notes.
 pub fn paths(root: &Path) -> Vec<String> {
+    files(root, is_content)
+}
+
+/// Sorted paths of the journal's days, oldest first.
+pub fn journal_paths(root: &Path) -> Vec<String> {
+    files(root, is_journal)
+}
+
+fn files(root: &Path, wanted: fn(&str) -> bool) -> Vec<String> {
     let mut paths = Vec::new();
     walk(root, "", &mut paths);
-    paths.retain(|p| is_content(p));
+    paths.retain(|p| wanted(p));
     paths.sort();
     paths
 }
@@ -180,6 +224,15 @@ pub fn check_front_matter(text: &str) -> Result<(), String> {
         return Err("Refused: the front matter opened by --- on the first line is never closed. Add a line with only --- after the last field.".into());
     }
     Ok(())
+}
+
+/// What is written must be one of the three levels; an empty field is an absent one.
+pub fn check_importance(text: &str) -> Result<(), String> {
+    match front_matter(text).get("importance").map(Vec::as_slice) {
+        None | Some([]) => Ok(()),
+        Some([v]) if v.is_empty() || IMPORTANCE.contains(&v.as_str()) => Ok(()),
+        _ => Err("Refused: importance: high, normal or low. Leave the field out when in doubt.".into()),
+    }
 }
 
 /// A subset of YAML: `key: value`, `key: [a, b]`, dash lists, `>` and `|` blocks, values continued on
