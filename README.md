@@ -13,7 +13,7 @@ One container, one volume, a few MB of RAM. No LLM and no database to install.
 
 - **MCP tools**: `search`, `list`, `read`, `related`, `edit`, `write`, `remember`, `unsorted`, `settle`.
 - **Journal**: agents with write access record facts as they learn them, apart from your notes, and sort them
-  into the notes when you ask.
+  into the notes when you ask, or on a [schedule](docs/sorting.md).
 - **Graph**: relations are declared in the notes' front matter, and `related` follows them both ways.
   For example: "what depends on this machine?" Beyond the first level, it only chains `hosted_on` and
   `depends_on`.
@@ -64,8 +64,9 @@ remove lines.
 
 #### Sorting it into the notes
 
-Ask an agent with write access to "sort the journal". Nothing is sorted on its own: the server holds no
+Ask an agent with write access to "sort the journal". The server sorts nothing on its own: the server holds no
 AI, and the agent decides what becomes of each line.
+To have it done every night, use these [scheduled sorting instructions](docs/sorting.md).
 
 - `unsorted` lists the waiting lines of all days, oldest first, each with an identifier, 50 at a time
   (100 at most). Read-only connections have it too.

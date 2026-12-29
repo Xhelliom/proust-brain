@@ -113,6 +113,8 @@ Verified:
 - A model in Claude Code calls the tools and finds notes with them.
 - OpenCode runs all six tools, from scripted calls rather than a model's choice.
 - A read-only token cannot write.
+- A model in Claude Code sorts an invented journal of 25 lines with [docs/sorting.md](docs/sorting.md)
+  (2026-12-29); a second run changes nothing.
 - OpenCode renews an invalid access token by itself; a revoked connection gets 401.
 - With the README's nginx example and a stub authentication service, `/healthz` answers on port 8080
   and a client-supplied identity header is replaced.
