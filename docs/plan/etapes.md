@@ -205,3 +205,62 @@ Relire la sécurité, corriger, puis publier v0.1.0 en pre-release.
   - [x] The README command, copied as is apart from the address and the user name, starts the image on an empty volume and /healthz answers ok
   - [x] The README says who reviewed the security, without overstating it
   - [x] Only README.md changes
+
+## Phase 3 — Mise en ligne
+
+Déployer derrière le proxy d'authentification, puis connecter Claude en lecture, puis en écriture.
+
+### Lot — Contrôle de la mise en ligne (launched, one at a time)
+
+- **Vérifier la mémoire en ligne avec un œil neuf** — done
+
+  But : dire si l'instance en ligne tient ses promesses avant de donner l'écriture à un agent. À lancer seulement une fois le service déployé et testé par l'orchestrateur, qui te donnera l'adresse dans le fil de la carte.
+  
+  - Depuis l'extérieur : les chemins des agents refusent sans jeton, tout le reste passe par le service d'authentification, et un en-tête d'identité ajouté par le client est ignoré.
+  - Depuis un autre service du même réseau : les deux ports sont injoignables.
+  - TLS valide, et connexions réutilisées à travers le proxy sans erreur, y compris après plus de 10 secondes d'attente.
+  - Les limites d'appels se déclenchent, sans gêner un usage normal. Reste mesuré : quelques dizaines d'appels suffisent.
+  - Le volume est bien dans la sauvegarde quotidienne.
+  
+  Lecture seule : aucune modification du service, de sa configuration ni des fiches. Ne recopie le contenu d'aucune fiche. Aucun commit ni PR, aucun fichier laissé dans le dossier de travail : la conclusion va dans un livrable. Ne crée pas de carte, propose-les dans le livrable. Dépôt public : bilan et commentaires génériques, sans adresse, machine, jeton ni détail de faille.
+
+  - [x] Chaque point a un résultat et sa preuve dans le livrable
+  - [x] La conclusion dit si l'on peut donner l'écriture à un agent
+
+### Lot — Page web plus agréable (launched, one at a time)
+
+- **Give the web pages a light, clean style** — review
+
+  Make the owner's web pages pleasant to read with a small stylesheet, without changing what they do.
+  
+  The pages work but look unstyled: a bare link bar, default links and buttons, no visual hierarchy. Restyle the `CSS` constant in `src/pages.rs`, with small markup changes in `src/pages.rs` and `src/web.rs` where a class or a wrapper is needed.
+  
+  - Look at every page first: note list and search, one note with its links and relations, edit form, delete confirmation, agents and tokens, consent page, error message.
+  - Calm and readable: a clear header with navigation and the current page marked, comfortable line length, one accent colour, readable tables and code, obvious primary, secondary and destructive buttons, visible keyboard focus.
+  - Light and dark themes following the system; usable on a phone without sideways scrolling.
+  - Keep it light: CSS only, inline as today, a few kilobytes. No JavaScript, no external font or image, no framework, no new dependency.
+  - Do not loosen the Content-Security-Policy or any other header, and do not change routes, form fields, CSRF handling or the information shown on the consent page (the whole destination must stay visible).
+  
+  Use only invented notes for trials and screenshots, on a throwaway container or a local run with its own data folder. Never touch containers or volumes you did not create. Publish before and after screenshots, light and dark, desktop and phone, as deliverables of the card; do not commit them. The repository is public: no personal data, address or machine name anywhere.
+
+  - [ ] Every page listed is restyled and readable in light and dark, on desktop and on a phone
+  - [ ] No JavaScript, external resource or new dependency; security headers unchanged
+  - [ ] cargo test and clippy pass
+  - [ ] Before and after screenshots with invented notes are published on the card
+
+### Lot — Prompts de connexion (launched, one at a time)
+
+- **Add copy-paste prompts to connect an agent to the README** — review
+
+  Let someone connect their coding agent by pasting one prompt, instead of adapting commands by hand. Only `README.md` changes, in its "Connecting an agent" section.
+  
+  - One generic prompt, for any agent: add the remote MCP server at the given address, for the whole user account, sign in with OAuth, then check by listing the notes. It must tell the agent to choose read only, never to print or ask for a token in the chat, and to leave the sign-in page to the person.
+  - A Codex section, next to Claude Code and OpenCode: command, sign-in, config file form and token from an environment variable. Check the current syntax in OpenAI's official Codex documentation, and with the real CLI if it can be run without touching the user's configuration; say in the card's report what was not tried.
+  - Claude: a connector added on claude.ai also appears in Claude Code signed in with the same account, so it need not be added twice. Check this in the official documentation before writing it.
+  - A short example of standing instructions for the agent's own instruction file (such as CLAUDE.md or AGENTS.md): look in the memory before answering about the user's projects and machines, and, with write access, offer to record lasting facts.
+  
+  Keep it short, in the README's plain style, with the example domain already used there. Use a throwaway configuration folder for any trial. The repository is public: no personal data, address or machine name.
+
+  - [ ] One prompt can be pasted as is after replacing the address
+  - [ ] The Codex commands match the current official documentation
+  - [ ] Only README.md changes, with no personal data
