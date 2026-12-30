@@ -37,7 +37,7 @@ Importer le reste des projets et des machines, puis prendre l'habitude de s'en s
 
 ### Lot — Premier groupe de l'import (launched, one at a time)
 
-- **Préparer les fiches du groupe 1 : ce qui porte tout** — review
+- **Préparer les fiches du groupe 1 : ce qui porte tout** — done
   - after: Dresser l'inventaire de ce qui n'a pas encore de fiche
 
   Écrire en brouillon les fiches du groupe 1 (machines et réseau dont dépend le reste), sans rien mettre dans la mémoire : le propriétaire relit ce premier groupe avant l'import.
@@ -51,9 +51,9 @@ Importer le reste des projets et des machines, puis prendre l'habitude de s'en s
   
   Un livrable par fiche, plus `a-relire.md` : une ligne par fiche, les points à confirmer et les questions au propriétaire, une page au plus. Aucun commit. Dépôt public : aucun nom de projet, machine ou adresse dans le bilan, les commentaires, un commit ou une PR.
 
-  - [ ] Chaque ligne acceptée du groupe a son brouillon, relié à ce dont il dépend
-  - [ ] Chaque fait est vérifié ou marqué « (à confirmer) »
-  - [ ] Rien n'est écrit dans la mémoire, aucun secret ni nom hors des livrables
+  - [x] Chaque ligne acceptée du groupe a son brouillon, relié à ce dont il dépend
+  - [x] Chaque fait est vérifié ou marqué « (à confirmer) »
+  - [x] Rien n'est écrit dans la mémoire, aucun secret ni nom hors des livrables
 
 ### Lot — Deuxième groupe de l'import (launched, one at a time)
 
