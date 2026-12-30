@@ -35,28 +35,51 @@ Importer le reste des projets et des machines, puis prendre l'habitude de s'en s
   - [x] Chaque ligne a un avis et une raison courte
   - [x] Rien n'a été modifié et rien de privé n'est sorti du livrable
 
+### Lot — Premier groupe de l'import (launched, one at a time)
+
+- **Préparer les fiches du groupe 1 : ce qui porte tout** — review
+  - after: Dresser l'inventaire de ce qui n'a pas encore de fiche
+
+  Écrire en brouillon les fiches du groupe 1 (machines et réseau dont dépend le reste), sans rien mettre dans la mémoire : le propriétaire relit ce premier groupe avant l'import.
+  
+  - Source : le livrable `inventaire.md` de la carte /card/eeff3e25-d1d8-45b0-9f4b-c86982570816, et la réponse du propriétaire, donnée dans le fil. Seulement les lignes acceptées.
+  - Suivre `seed/AGENTS.md` et `seed/templates/` du dépôt, mais en français, titres de sections compris. Mettre `importance` seulement quand c'est clair.
+  - Dire d'abord ce qui sert en cas de panne : ce qui s'arrête, comment le voir, quoi faire. Pas de numéros de version.
+  - Vérifier chaque fait à sa source. Un fait tiré d'un relevé ancien et non revérifié porte « (à confirmer) » ; `verified_on` seulement après vérification.
+  - Déclarer les relations d'un seul côté. Lister les fiches existantes qui devraient changer, sans les changer.
+  - Lire les dépôts et le cluster sans rien y modifier (déploiements, statefulsets, nœuds), ne jamais ouvrir de secret.
+  
+  Un livrable par fiche, plus `a-relire.md` : une ligne par fiche, les points à confirmer et les questions au propriétaire, une page au plus. Aucun commit. Dépôt public : aucun nom de projet, machine ou adresse dans le bilan, les commentaires, un commit ou une PR.
+
+  - [ ] Chaque ligne acceptée du groupe a son brouillon, relié à ce dont il dépend
+  - [ ] Chaque fait est vérifié ou marqué « (à confirmer) »
+  - [ ] Rien n'est écrit dans la mémoire, aucun secret ni nom hors des livrables
+
+### Lot — Deuxième groupe de l'import (launched, one at a time)
+
+- **Préparer les fiches du groupe 2 : reconstruire le cluster** — done
+
+  Écrire en brouillon les fiches du groupe 2 (déploiement, secrets, sauvegardes, certificats, adresses), sans rien mettre dans la mémoire : le propriétaire les relit avant l'import.
+  
+  - Source : le livrable `inventaire.md` de la carte /card/eeff3e25-d1d8-45b0-9f4b-c86982570816, dont le propriétaire a accepté tout le groupe 2. Les fiches du groupe 1, déjà importées, sont les livrables de la carte /card/8093499c-dfde-4638-86cb-d8d4f47a6b78 : s'y relier par leur nom.
+  - Suivre `seed/AGENTS.md` et `seed/templates/` du dépôt, mais en français, titres de sections compris. Mettre `importance` seulement quand c'est clair.
+  - Dire d'abord ce qui sert en cas de panne : ce qui s'arrête, comment le voir, quoi faire. Pas de numéros de version.
+  - Vérifier chaque fait à sa source. Un fait tiré d'un relevé ancien et non revérifié porte `(to confirm)` ; `verified_on` seulement après vérification.
+  - Déclarer les relations d'un seul côté. Lister les fiches existantes qui devraient changer, sans les changer.
+  - Lire les dépôts (version de GitHub, une copie locale peut dater) et le cluster sans rien y modifier, ne jamais ouvrir de secret ni en afficher la valeur : dire seulement où il est rangé.
+  
+  Un livrable par fiche, plus `a-relire.md` : une ligne par fiche, les points à confirmer et les questions au propriétaire, une page au plus. Aucun commit. Dépôt public : aucun nom de projet, machine ou adresse dans le bilan, les commentaires, un commit ou une PR.
+
+  - [x] Chaque ligne du groupe a son brouillon, relié à ce dont il dépend
+  - [x] Chaque fait est vérifié ou marqué `(to confirm)`
+  - [x] Rien n'est écrit dans la mémoire, aucun secret ni nom hors des livrables
+
 ### Not in a lot
 
 - **Importer les groupes 3 à 6 de l'inventaire** — backlog
-  - after: Importer le groupe 2 de l'inventaire : reconstruire le cluster
+  - after: Préparer les fiches du groupe 2 : reconstruire le cluster
 
   Écrire les fiches des groupes 3 à 6, un groupe à la fois, plus les lignes « À décider » cochées. Avant le groupe 3, lire la réponse du propriétaire à la question 3 du livrable (copie locale ancienne). Source : le livrable inventaire.md de la carte /card/eeff3e25-d1d8-45b0-9f4b-c86982570816. N'importer que les lignes cochées par le propriétaire ; sans coches ni accord de sa part, lui demander avant d'écrire. Lire les dépôts et le cluster sans rien y modifier, ne jamais ouvrir de secret. Dépôt public : aucun nom dans le bilan, les commentaires, un commit ou une PR.
-
-  - [ ] Chaque ligne cochée du périmètre a sa fiche, reliée à ce dont elle dépend
-  - [ ] Rien de la partie « Mis à part » ni aucun secret n’est entré dans la mémoire
-  - [ ] Aucun nom de projet, machine ou adresse hors de la mémoire et du livrable
-- **Importer le groupe 2 de l'inventaire : reconstruire le cluster** — backlog
-  - after: Importer le groupe 1 de l'inventaire : ce qui porte tout
-
-  Écrire les fiches du groupe 2 (déploiement, secrets, sauvegardes, certificats, adresses), en disant pour chacune quoi faire en cas de panne. Source : le livrable inventaire.md de la carte /card/eeff3e25-d1d8-45b0-9f4b-c86982570816. N'importer que les lignes cochées par le propriétaire ; sans coches ni accord de sa part, lui demander avant d'écrire. Lire les dépôts et le cluster sans rien y modifier, ne jamais ouvrir de secret. Dépôt public : aucun nom dans le bilan, les commentaires, un commit ou une PR.
-
-  - [ ] Chaque ligne cochée du périmètre a sa fiche, reliée à ce dont elle dépend
-  - [ ] Rien de la partie « Mis à part » ni aucun secret n’est entré dans la mémoire
-  - [ ] Aucun nom de projet, machine ou adresse hors de la mémoire et du livrable
-- **Importer le groupe 1 de l'inventaire : ce qui porte tout** — backlog
-  - after: Dresser l'inventaire de ce qui n'a pas encore de fiche
-
-  Écrire dans la mémoire les fiches du groupe 1 (machines et réseau dont dépend le reste). Source : le livrable inventaire.md de la carte /card/eeff3e25-d1d8-45b0-9f4b-c86982570816. N'importer que les lignes cochées par le propriétaire ; sans coches ni accord de sa part, lui demander avant d'écrire. Lire les dépôts et le cluster sans rien y modifier, ne jamais ouvrir de secret. Dépôt public : aucun nom dans le bilan, les commentaires, un commit ou une PR.
 
   - [ ] Chaque ligne cochée du périmètre a sa fiche, reliée à ce dont elle dépend
   - [ ] Rien de la partie « Mis à part » ni aucun secret n’est entré dans la mémoire
