@@ -149,3 +149,22 @@ Importer le reste des projets et des machines, puis prendre l'habitude de s'en s
   - [x] Chaque ligne du groupe a son brouillon, relié à ce dont il dépend
   - [x] Chaque fait est vérifié ou marqué `(to confirm)`
   - [x] Rien n'est écrit dans la mémoire, aucun secret, aucune donnée personnelle, aucun nom hors des livrables
+
+### Lot — La mémoire à l'épreuve des pannes (launched, one at a time)
+
+- **Éprouver la mémoire avec de vraies questions de panne** — done
+
+  But : savoir si les fiches suffisent le jour d'une panne, et trouver ce qui manque ou se contredit. Les fiches sont en lecture seule dans le dossier donné dans le fil.
+  
+  1. **Répondre sans tricher.** Poser 12 questions qu'un propriétaire se poserait en pleine panne ou avant un changement : une machine tombe, le stockage tombe, Internet coupé, courant coupé, certificat expiré, secret perdu, cluster à reconstruire, dans quel ordre tout rallumer, que perd-on si… Répondre à chacune avec les fiches seules, en citant lesquelles, en suivant les relations dans les deux sens.
+  2. **Vérifier.** Comparer ensuite chaque réponse aux sources : dépôts dans leur version GitHub, cluster en lecture seule. Noter juste, incomplet ou faux, avec la raison.
+  3. **Chercher les trous** : relations manquantes ou en trop, dépendances en boucle qui gênent un redémarrage, contradictions entre fiches, machine ou service cité par plusieurs fiches mais sans fiche.
+  4. **Proposer** la correction exacte de chaque défaut (fiche, texte actuel, texte nouveau), sans l'appliquer.
+  
+  Ne jamais ouvrir de secret, ne rien modifier dans les dépôts, le cluster, les fiches ou la mémoire. Aucun commit, aucun fichier laissé dans la copie de travail, aucune carte créée. Dépôt public : aucun nom de projet, machine ou adresse dans le bilan ou les commentaires ; tout reste dans les livrables.
+  
+  Livrables en français : `questions.md` (les 12 questions, réponses courtes, verdict), `corrections.md` (corrections prêtes à appliquer, les plus utiles d'abord), `a-relire.md` (une page : la note sur 12, les trois défauts les plus graves, les questions au propriétaire).
+
+  - [x] 12 questions ont une réponse tirée des seules fiches, puis un verdict vérifié à la source
+  - [x] Chaque défaut a une correction prête à appliquer
+  - [x] Rien n'est modifié, aucun secret ni nom hors des livrables
